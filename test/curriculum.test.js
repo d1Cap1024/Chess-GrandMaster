@@ -21,3 +21,15 @@ test('positions are legal, side to move is the learner, ids are unique', () => {
   }
   assert.equal(new Set(ALL_LESSON_IDS).size, ALL_LESSON_IDS.length);
 });
+
+test('every lesson has a level, positions have a known goal, levels follow ratings', async () => {
+  const { LEVELS, levelFor } = await import('../public/js/curriculum.js');
+  const ids = LEVELS.map((l) => l.id);
+  for (const l of [...OPENINGS, ...POSITIONS]) assert.ok(ids.includes(l.level), `${l.id} level ${l.level}`);
+  for (const p of POSITIONS) {
+    assert.ok(['mate', 'promote', 'hold'].includes(p.goal), p.id);
+    assert.ok(p.par > 0 && p.tips.length, p.id);
+  }
+  for (const id of ids) assert.ok(OPENINGS.some((o) => o.level === id) && POSITIONS.some((p) => p.level === id), `content for ${id}`);
+  assert.deepEqual([null, 100, 999, 1000, 1799, 1800, 2700].map(levelFor), ['beginner', 'beginner', 'beginner', 'club', 'club', 'advanced', 'advanced']);
+});

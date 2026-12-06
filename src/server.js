@@ -65,6 +65,10 @@ route('GET', /^\/api\/state$/, async () => {
     workers: WORKERS,
     counts: u ? store.puzzleCounts(u) : null,
     games: u ? store.get(`SELECT COUNT(*) AS total, SUM(analyzed_at IS NOT NULL) AS analyzed FROM games WHERE username = ?`, u) : null,
+    // current rating in the time control you play most (used to suggest a level)
+    rating: u ? store.get(`SELECT user_elo FROM games WHERE username = ? AND rated = 1 AND time_class = (
+        SELECT time_class FROM games WHERE username = ? AND rated = 1 GROUP BY time_class ORDER BY COUNT(*) DESC LIMIT 1)
+      ORDER BY end_time DESC LIMIT 1`, u, u)?.user_elo ?? null : null,
   };
 });
 

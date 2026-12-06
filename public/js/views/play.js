@@ -6,21 +6,36 @@ import { BrowserEngine } from '../engine.js';
 import { describe, consequence } from '../explain.js';
 
 // The weakest levels mix random moves into Stockfish's weakest setting so beginners face an
-// opponent that really does hang pieces. Ratings are rough guides, not measurements.
+// opponent that really does hang pieces. Below 1400 the ratings are rough guides; from 1400 up they
+// use Stockfish's own calibrated UCI_Elo.
 const LEVELS = [
-  { label: 'Starter (≈200) — hangs pieces a lot', skill: 0, random: 0.6 },
-  { label: 'Rookie (≈400)', skill: 0, random: 0.35 },
-  { label: 'Learner (≈600)', skill: 0, random: 0.2 },
-  { label: 'Improver (≈800)', skill: 0, random: 0.1 },
-  { label: 'Club (≈1000+)', skill: 0 },
-  { label: 'Strong club', skill: 5 },
-  { label: '1600', elo: 1600 }, { label: '2000', elo: 2000 }, { label: 'Full strength', skill: 20 },
+  { elo: 200, label: '≈200 — hangs pieces a lot', skill: 0, random: 0.6 },
+  { elo: 400, label: '≈400', skill: 0, random: 0.35 },
+  { elo: 600, label: '≈600', skill: 0, random: 0.2 },
+  { elo: 800, label: '≈800', skill: 0, random: 0.1 },
+  { elo: 1000, label: '≈1000', skill: 0 },
+  { elo: 1200, label: '≈1200', skill: 3 },
+  ...[1400, 1600, 1800, 2000, 2200, 2400, 2600, 2800, 3000].map((elo) => ({ elo, label: String(elo), uciElo: elo })),
+  { elo: 3500, label: 'Full strength', skill: 20 },
+];
+/** The opponent a little above your rating (unknown rating: ≈1000). */
+const defaultLevel = (rating) => {
+  const target = rating ? rating + 100 : 1000;
+  return LEVELS.reduce((best, l, i) => (Math.abs(l.elo - target) < Math.abs(LEVELS[best].elo - target) ? i : best), 0);
+};
+const COACH = [
+  { label: 'Off', stop: [] },
+  { label: 'Blunders only', stop: ['blunder'] },
+  { label: 'Mistakes and blunders', stop: ['mistake', 'blunder'] },
+  { label: 'Every inaccuracy', stop: ['inaccuracy', 'mistake', 'blunder'] },
 ];
 const CLOCKS = [
   { label: 'No clock', base: 0, inc: 0 },
+  { label: '30 min', base: 1800, inc: 0 },
   { label: '15 min + 10 s', base: 900, inc: 10 },
   { label: '10 min', base: 600, inc: 0 },
   { label: '5 min', base: 300, inc: 0 },
+  { label: '3 min + 2 s', base: 180, inc: 2 },
 ];
 
 function terminalCp(chess) {
@@ -31,14 +46,15 @@ function terminalCp(chess) {
 
 const fmtClock = (s) => `${Math.floor(Math.max(0, s) / 60)}:${String(Math.floor(Math.max(0, s) % 60)).padStart(2, '0')}`;
 
-export async function render(main) {
+export async function render(main, { state } = {}) {
   let opponent = null;
   let coach = null;
   let chess = new Chess();
   let userColor = 'w';
   let evalBefore = null; // promise for the coach's view of the position the user is about to move in
   let gameId = 0;
-  let levelCfg = LEVELS[0];
+  const startLevel = defaultLevel(state?.rating);
+  let levelCfg = LEVELS[startLevel];
   const record = []; // { san, color, cls }
 
   // clock: only the player's time runs (the engine moves instantly); paused while the coach talks
@@ -48,10 +64,10 @@ export async function render(main) {
   let ticker = null;
   let flagged = false;
 
-  const level = h('select', LEVELS.map((l, i) => h('option', { value: i, selected: i === 0 }, l.label)));
+  const level = h('select', LEVELS.map((l, i) => h('option', { value: i, selected: i === startLevel }, l.label)));
   const clockSel = h('select', CLOCKS.map((c, i) => h('option', { value: i, selected: i === 0 }, c.label)));
   const colorSel = h('select', h('option', { value: 'w' }, 'White'), h('option', { value: 'b' }, 'Black'), h('option', { value: 'r' }, 'Random'));
-  const coachBox = h('input', { type: 'checkbox', checked: true });
+  const coachSel = h('select', COACH.map((c, i) => h('option', { value: i, selected: i === 2 }, c.label)));
   const status = h('div.card.stack', h('p.muted', 'Pick an opponent and start. The coach stops you before mistakes so you can find something better.'));
   const clockEl = h('div.clock', { hidden: true });
   const moveList = h('div.line');
@@ -66,7 +82,8 @@ export async function render(main) {
         status,
         h('div.card.stack',
           h('div.row.form-row', h('label.field', 'Opponent', level), h('label.field', 'You play', colorSel), h('label.field', 'Your clock', clockSel)),
-          h('label.row', { style: 'gap:6px' }, coachBox, 'Stop me before mistakes and blunders'),
+          h('div.row.form-row', h('label.field', 'Coach stops me before', coachSel)),
+          state?.rating ? h('p.small.muted', `Opponent preset to a little above your Chess.com rating (${state.rating}).`) : null,
           h('p.small.muted', 'Losing on time? Play with a clock here and aim to finish with time left. Your opening moves should take seconds, not minutes.'),
           h('div.row', h('button.btn.primary', { onclick: start }, 'New game'), h('button.btn', { onclick: hint }, 'Hint'))),
         h('div.card.stack', h('h3', 'Moves'), moveList)))));
@@ -92,7 +109,7 @@ export async function render(main) {
       gameId++;
       board.show(chess.fen(), { lastMove: lastUci() });
       say(h('div.prompt.cls.blunder', 'Time\'s up — you lost on time.'),
-        h('p', 'This is how most of your games end. Next time: play your opening moves fast, take a real think only when something changed (a capture, a check, a threat), and when ahead, trade pieces and simplify.'),
+        h('p', 'Next time: play your opening moves fast, take a real think only when something changed (a capture, a check, a threat), and when ahead, trade pieces and simplify.'),
         h('button.btn.primary', { onclick: start }, 'Play again'));
     }
   }
@@ -124,8 +141,8 @@ export async function render(main) {
     clockEl.hidden = !clockCfg.base;
     drawClock();
     say(h('p.muted', 'Loading engines…'));
-    opponent = await new BrowserEngine().init(levelCfg.elo
-      ? { UCI_LimitStrength: 'true', UCI_Elo: levelCfg.elo }
+    opponent = await new BrowserEngine().init(levelCfg.uciElo
+      ? { UCI_LimitStrength: 'true', UCI_Elo: levelCfg.uciElo }
       : { 'Skill Level': levelCfg.skill });
     coach = await new BrowserEngine().init({});
     chess = new Chess();
@@ -182,10 +199,10 @@ export async function render(main) {
       ? h('p.small', `⏱ You spent ${Math.round(spent)}s on move ${moveNo}. Opening moves should be quick — follow the principles (centre, develop, castle) and save your time for later.`)
       : null;
 
-    if (coachBox.checked && (cls === 'mistake' || cls === 'blunder')) {
+    if (COACH[Number(coachSel.value)].stop.includes(cls)) {
       board.show(chess.fen(), { lastMove: uci });
       say(
-        h(`div.prompt.cls.${cls}`, `${SYMBOL[cls]} ${san} is a ${cls}`),
+        h(`div.prompt.cls.${cls}`, `${SYMBOL[cls]} ${san} is ${cls === 'inaccuracy' ? 'an' : 'a'} ${cls}`),
         h('p', consequence({ ...describe(chess.history({ verbose: true }).at(-1).before, uci), reply: describe(chess.fen(), after.bestmove), winAfter: wa }, wb)),
         h('p.small', 'Look again: what does your opponent threaten, and what can you take or check?'),
         h('p.small.muted', 'Your clock is paused while you think about it.'),

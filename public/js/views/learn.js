@@ -3,13 +3,13 @@ import { api } from '../api.js';
 import { h, mount } from '../dom.js';
 import { createBoard, arrow, Chess } from '../board.js';
 import { BrowserEngine } from '../engine.js';
-import { PRINCIPLES, OPENINGS, POSITIONS } from '../curriculum.js';
+import { PRINCIPLES, OPENINGS, POSITIONS, LEVELS, levelFor } from '../curriculum.js';
 
 export async function render(main, ctx) {
   const [kind, id] = ctx.rest;
   if (kind === 'line') return drillLine(main, OPENINGS.find((o) => o.id === id));
   if (kind === 'pos') return practisePosition(main, POSITIONS.find((p) => p.id === id));
-  return index(main);
+  return index(main, ctx);
 }
 
 const due = (p, now = Date.now()) => p && p.last_result && p.due_at <= now;
@@ -22,38 +22,67 @@ function lineStatus(p) {
   return h('span.badge.win', days ? `✓ next in ${days}d` : '✓ later today');
 }
 
-async function index(main) {
+const START_HERE = {
+  beginner: 'The fastest way to win more: know your first 6–8 moves by heart, don\'t leave pieces where they can be taken, and move quickly. Learn one line a day; review the due ones first.',
+  club: 'Know your repertoire 10+ moves deep so you reach the middlegame with time on the clock, and master the endgames that decide club games: Lucena, Philidor and the minor-piece mates.',
+  advanced: 'Main-line theory where one tempo matters, and technical endgames you must be able to play perfectly in time trouble. Drill the lines until they\'re automatic.',
+};
+
+/** Pick the level: ?level= in the URL, then the last one chosen, then your Chess.com rating. */
+function chooseLevel(ctx) {
+  const ids = LEVELS.map((l) => l.id);
+  const fromUrl = ctx.params.get('level');
+  let saved = null;
+  try { saved = localStorage.getItem('gm.level'); } catch { /* storage blocked */ }
+  const level = ids.includes(fromUrl) ? fromUrl : ids.includes(saved) ? saved : levelFor(ctx.state?.rating);
+  if (fromUrl) try { localStorage.setItem('gm.level', level); } catch { /* storage blocked */ }
+  return level;
+}
+
+function goalLabel(p) {
+  if (p.goal === 'mate') return `Goal: checkmate · par ${p.par} moves`;
+  if (p.goal === 'hold') return `Goal: hold the draw for ${p.par} moves`;
+  return `Goal: make a queen · par ${p.par} moves`;
+}
+
+async function index(main, ctx) {
   const progress = await api('/lessons');
-  const groups = [...new Set(OPENINGS.map((o) => o.group))];
-  const dueLines = OPENINGS.filter((o) => due(progress[o.id]));
-  const nextNew = OPENINGS.find((o) => !progress[o.id]?.last_result);
+  const level = chooseLevel(ctx);
+  const lines = OPENINGS.filter((o) => o.level === level);
+  const positions = POSITIONS.filter((p) => p.level === level);
+  const groups = [...new Set(lines.map((o) => o.group))];
+  const dueLines = OPENINGS.filter((o) => due(progress[o.id])); // reviews from every level
+  const nextNew = lines.find((o) => !progress[o.id]?.last_result);
+  const rating = ctx.state?.rating;
 
   mount(main, h('div.stack',
     h('h1', 'Learn'),
+    h('div.chips', LEVELS.map((l) => h(`a.chip${l.id === level ? '.on' : ''}`, { href: `#/learn?level=${l.id}` }, `${l.label} · ${l.range}`))),
+    rating ? h('p.small.muted', { style: 'margin:0' }, `Your Chess.com rating is ${rating}, so ${LEVELS.find((l) => l.id === levelFor(rating)).label} is the suggested level. Pick any level you like.`) : null,
     h('div.card.stack',
       h('h2', 'Start here'),
-      h('p', 'At the start, the fastest way to win more is: know your first 6–8 moves by heart, don\'t leave pieces where they can be taken, and move quickly. Learn one line a day; review the due ones first.'),
+      h('p', START_HERE[level]),
       h('div.row',
         dueLines.length ? h('a.btn.primary', { href: `#/learn/line/${dueLines[0].id}` }, `Review due line (${dueLines.length})`) : null,
         nextNew ? h(`a.btn${dueLines.length ? '' : '.primary'}`, { href: `#/learn/line/${nextNew.id}` }, `Learn next: ${nextNew.title}`) : null)),
 
-    h('details.card', h('summary', h('strong', 'Opening principles')),
-      h('div.stack', { style: 'margin-top:12px' }, PRINCIPLES.map(([t, d]) => h('div', h('strong', t), h('p.small.muted', d))))),
+    level === 'beginner' ? h('details.card', h('summary', h('strong', 'Opening principles')),
+      h('div.stack', { style: 'margin-top:12px' }, PRINCIPLES.map(([t, d]) => h('div', h('strong', t), h('p.small.muted', d))))) : null,
 
     groups.map((g) => h('div.card.stack',
       h('h2', g === 'White' ? 'Your openings as White' : `As Black — ${g.replace('Black vs ', 'against ')}`),
-      h('div.lesson-list', OPENINGS.filter((o) => o.group === g).map((o) => h('a.lesson', { href: `#/learn/line/${o.id}` },
+      h('div.lesson-list', lines.filter((o) => o.group === g).map((o) => h('a.lesson', { href: `#/learn/line/${o.id}` },
         h('div', h('div', h('strong', o.title)), h('div.small.muted', o.intro)),
         lineStatus(progress[o.id])))))),
 
     h('div.card.stack',
       h('h2', 'Key positions'),
-      h('p.small.muted', 'Play these out against the engine until they\'re automatic. Checkmating with a queen or rook and promoting a pawn win countless beginner games.'),
-      h('div.lesson-list', POSITIONS.map((p) => {
+      h('p.small.muted', 'Play these out against full-strength Stockfish until they\'re automatic.'),
+      h('div.lesson-list', positions.map((p) => {
         const pr = progress[p.id];
         return h('a.lesson', { href: `#/learn/pos/${p.id}` },
-          h('div', h('strong', p.title), h('div.small.muted', p.goal === 'mate' ? `Goal: checkmate · par ${p.par} moves` : `Goal: make a queen · par ${p.par} moves`)),
-          pr?.completed_at ? h('span.badge.win', `✓ best ${pr.best} moves`) : h('span.badge', 'not done'));
+          h('div', h('strong', p.title), h('div.small.muted', goalLabel(p))),
+          pr?.completed_at ? h('span.badge.win', p.goal === 'hold' ? '✓ held' : `✓ best ${pr.best} moves`) : h('span.badge', 'not done'));
       }))),
 
     h('div.card.row', { style: 'justify-content:space-between' },
@@ -165,7 +194,8 @@ async function practisePosition(main, lesson) {
         h('button.btn', { onclick: hint }, 'Hint'))))));
 
   function say(...c) { mount(status, c); }
-  const goalText = lesson.goal === 'mate' ? 'Checkmate the black king.' : 'Make a queen (that can\'t be taken right away).';
+  const them = lesson.side === 'w' ? 'black' : 'white';
+  const goalText = { mate: `Checkmate the ${them} king.`, promote: 'Make a queen (that can\'t be taken right away).', hold: `Hold the draw for ${lesson.par} moves.` }[lesson.goal];
 
   async function restart() {
     chess = new Chess(lesson.fen);
@@ -178,7 +208,9 @@ async function practisePosition(main, lesson) {
   function yourTurn() {
     const last = chess.history({ verbose: true }).at(-1);
     board.show(chess.fen(), { movable: true, lastMove: last ? last.from + last.to : undefined });
-    say(h('p.prompt', goalText), h('p.small.muted', `Moves: ${moves} · par ${lesson.par}. The engine defends as well as it can.`));
+    say(h('p.prompt', goalText), h('p.small.muted', lesson.goal === 'hold'
+      ? `Moves held: ${moves} of ${lesson.par}. The engine attacks as well as it can.`
+      : `Moves: ${moves} · par ${lesson.par}. The engine defends as well as it can.`));
   }
 
   async function hint() {
@@ -198,14 +230,25 @@ async function practisePosition(main, lesson) {
     if (done) return;
     const m = chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
     moves++;
-    if (goalReached(m)) return finish(true);
+    const hold = lesson.goal === 'hold';
+    if (!hold && goalReached(m)) return finish(true);
+    if (hold && chess.isDraw()) return finish(true);
     if (chess.isStalemate()) return finish(false, 'Stalemate! The king has no legal move but isn\'t in check, so it\'s a draw. Always leave the king a square until you can mate.');
     if (chess.isDraw()) return finish(false, 'That\'s a draw — not enough material left, or the position repeated.');
     board.show(chess.fen(), { lastMove: uci });
     say(h('p.muted', 'Engine is thinking…'));
-    const { bestmove } = await engine.search(chess.fen(), 'depth 14');
+    const { bestmove, cp } = await engine.search(chess.fen(), 'depth 14');
     if (done || !bestmove) return;
     const reply = chess.move({ from: bestmove.slice(0, 2), to: bestmove.slice(2, 4), promotion: bestmove[4] });
+    if (hold) {
+      const mine = lesson.side === 'w' ? cp : -cp;
+      if (mine < -350 || reply.promotion || (reply.captured && reply.captured !== 'p')) {
+        return finish(false, `After ${m.san}, ${reply.san} and the engine now wins this. ${lesson.tips[0]}`);
+      }
+      if (moves >= lesson.par || chess.isDraw()) return finish(true);
+      return yourTurn();
+    }
+    if (reply.promotion) return finish(false, `They made a new queen with ${reply.san}. Stop the pawn first.`);
     if (reply.captured && (lesson.goal === 'mate' || reply.captured !== 'p')) {
       return finish(false, `The engine took your ${{ q: 'queen', r: 'rook', p: 'pawn', b: 'bishop', n: 'knight' }[reply.captured]}. Keep your pieces protected or far from the enemy king.`);
     }
@@ -220,8 +263,8 @@ async function practisePosition(main, lesson) {
     board.show(chess.fen(), { lastMove: last ? last.from + last.to : undefined });
     await api(`/lessons/${lesson.id}`, won ? { result: 'solved', moves } : { result: 'failed' });
     say(
-      h(`p.prompt.${won ? 'ok' : 'cls.blunder'}`, won ? `✓ Done in ${moves} moves${moves <= lesson.par ? ' — par or better!' : ''}` : 'Not this time'),
-      won ? h('p', moves <= lesson.par ? 'Excellent. Do it again tomorrow to make it automatic.' : `Par is ${lesson.par}. Try again and be more efficient: restrict the king first, then bring your king.`) : h('p', why),
+      h(`p.prompt.${won ? 'ok' : 'cls.blunder'}`, !won ? 'Not this time' : lesson.goal === 'hold' ? `✓ Held the draw for ${moves} moves` : `✓ Done in ${moves} moves${moves <= lesson.par ? ' — par or better!' : ''}`),
+      won ? h('p', lesson.goal === 'hold' || moves <= lesson.par ? 'Excellent. Do it again tomorrow to make it automatic.' : `Par is ${lesson.par}. Try again and be more efficient: restrict the king first, then bring your king.`) : h('p', why),
       h('div.row', h('button.btn.primary', { onclick: restart }, 'Try again'), h('a.btn', { href: '#/learn' }, 'Back to Learn')));
   }
 

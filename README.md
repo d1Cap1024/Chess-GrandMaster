@@ -2,7 +2,7 @@
 
 # GM
 
-A local web app for getting better at chess by training on **your own mistakes**.
+A local web app for getting better at chess by training on **your own mistakes**, at any level from first games to master.
 
 GM imports your Chess.com games, runs Stockfish on every move, and turns each mistake or blunder you made
 into a puzzle from that exact position. You drill them with spaced repetition until you stop making them,
@@ -39,12 +39,12 @@ Anyone on your tailnet can open it; it is not on the public internet.
 
 | Page | What it does |
 | --- | --- |
-| **Learn** | For beginners: opening principles, a small repertoire (Italian Game as White; 1...e5 and 1...d5 as Black, plus how to stop Scholar's Mate) drilled move by move from memory with spaced repetition, and key positions (queen, rook and ladder mates, back-rank mate, pawn promotion and the opposition) played out against Stockfish. |
+| **Learn** | Three levels, preset from your Chess.com rating. **Beginner**: opening principles, a small repertoire (Italian Game; 1...e5 and 1...d5, plus how to stop Scholar's Mate) and the basic mates and pawn endings. **Club**: Ruy Lopez, Open Sicilian, French and Caro-Kann Advance, Chigorin, QGD Tartakower; Lucena, Philidor, two-bishop mate, queen against a pawn. **Advanced**: Najdorf 6.Bg5, King's Indian Mar del Plata, Open Catalan, Berlin endgame; bishop-and-knight mate, Vancura defence. Lines are drilled from memory with spaced repetition; positions are played out against full-strength Stockfish. |
 | **Train** | Puzzles from your own games. Find the move you missed; a wrong move tells you what it allows and gives a clue that gets more specific with each try, and you can retry as often as you like (only the first try is scored). Then see the best line and what happened after your move. Misses return after 10 minutes and at least six other puzzles, then tomorrow; solved puzzles return at growing intervals until they're "mastered" (3+ weeks). Filter by phase or by mistake pattern. Any move the engine rates as good as the best one counts. |
 | **Insights** | How you lose (on time, resigned, checkmated), where your clock goes, accuracy trend, rating, error rate by game phase and by clock, recurring mistake patterns (hung material, missed captures, thrown-away wins, …), and a ranked list of what to work on, each linking to the matching puzzles. |
 | **Games** | Every imported game. Open one for a move-by-move review with an evaluation graph and the engine's best move. |
 | **Openings** | A tree of the openings you actually play, as White and Black: how each move scores for you and where you've gone wrong in it. |
-| **Play** | Play Stockfish from very weak (≈200, hangs pieces) upward while a full-strength coach watches. It stops you before mistakes and blunders, and an optional clock (with tips when you spend too long on opening moves) trains you to stop losing on time. |
+| **Play** | Play Stockfish from ≈200 (hangs pieces) through calibrated 1400–3000 up to full strength, preset a little above your rating, while a full-strength coach watches. Choose whether it stops you before blunders, mistakes or every inaccuracy. An optional clock (with tips when you spend too long on opening moves) trains you to stop losing on time. |
 
 ## How moves are judged
 

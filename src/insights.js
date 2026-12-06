@@ -123,7 +123,7 @@ export function recommend({ games, byPhase, byClock, tags, openings, endings = [
       kind: 'timeouts', key: 'timeout',
       title: `${Math.round((100 * onTime) / losses)}% of your losses are on time`,
       detail: `${onTime} of ${losses} losses ended with your clock running out${opening ? `; you spend about ${Math.round(opening.seconds)}s per opening move` : ''}.`,
-      advice: 'Play your first moves from memory (learn a line in Learn), move quickly unless something just changed (a capture, check or threat), and practise with a clock in Play. While learning, prefer 15|10 so the clock decides fewer games.',
+      advice: 'Play your opening from memory (drill your lines in Learn), move quickly unless something just changed (a capture, check or threat), and practise with a clock in Play. If the clock keeps deciding games, play a time control with increment for a while.',
       link: { href: '#/learn', label: 'Learn your openings' },
       weight: 100 * (onTime / losses),
     });
