@@ -1,0 +1,246 @@
+// SQLite storage (node:sqlite). One file under data/ holds everything.
+import { DatabaseSync } from 'node:sqlite';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { isRepeat } from './puzzles.js';
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS games (
+  id TEXT PRIMARY KEY, username TEXT NOT NULL, url TEXT, pgn TEXT NOT NULL,
+  white TEXT, black TEXT, white_elo INT, black_elo INT, user_color TEXT, user_elo INT,
+  result TEXT, result_detail TEXT, time_class TEXT, time_control TEXT,
+  base_seconds INT, increment INT, rated INT, end_time INT,
+  eco TEXT, opening TEXT, opening_family TEXT,
+  analyzed_at INT, user_accuracy REAL, opp_accuracy REAL
+);
+CREATE INDEX IF NOT EXISTS games_user_time ON games (username, end_time DESC);
+CREATE TABLE IF NOT EXISTS moves (
+  game_id TEXT NOT NULL, ply INT NOT NULL, color TEXT, is_user INT, san TEXT, uci TEXT,
+  fen_before TEXT, eval_before INT, eval_after INT, best_uci TEXT, best_san TEXT, pv TEXT,
+  win_before REAL, win_after REAL, win_drop REAL, accuracy REAL, classification TEXT,
+  phase TEXT, clock REAL, clock_bucket TEXT,
+  PRIMARY KEY (game_id, ply)
+);
+CREATE TABLE IF NOT EXISTS puzzles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, game_id TEXT NOT NULL, ply INT NOT NULL,
+  fen TEXT NOT NULL, color TEXT, played_san TEXT, played_uci TEXT, solutions TEXT,
+  best_line TEXT, refutation TEXT, win_before REAL, win_after_played REAL, win_after_best REAL,
+  classification TEXT, phase TEXT, clock_bucket TEXT, tags TEXT,
+  due_at INT, interval_days REAL DEFAULT 0, ease REAL DEFAULT 2.5, reps INT DEFAULT 0,
+  lapses INT DEFAULT 0, last_result TEXT, created_at INT,
+  UNIQUE (game_id, ply)
+);
+CREATE TABLE IF NOT EXISTS lessons (
+  id TEXT PRIMARY KEY, due_at INT, interval_days REAL DEFAULT 0, ease REAL DEFAULT 2.5, reps INT DEFAULT 0,
+  lapses INT DEFAULT 0, last_result TEXT, best INT, completed_at INT
+);
+CREATE TABLE IF NOT EXISTS attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, puzzle_id INT NOT NULL, at INT NOT NULL,
+  correct INT NOT NULL, ms INT, move_uci TEXT
+);
+`;
+
+export function openDb(path) {
+  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
+  const db = new DatabaseSync(path);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+  db.exec(SCHEMA);
+  const store = new Store(db);
+  store.dropRepeatPuzzles();
+  return store;
+}
+
+const json = (v) => JSON.stringify(v);
+const parse = (v) => (v == null ? null : JSON.parse(v));
+
+function puzzleRow(r) {
+  if (!r) return null;
+  return {
+    ...r,
+    solutions: parse(r.solutions),
+    best_line: parse(r.best_line),
+    refutation: parse(r.refutation),
+    tags: parse(r.tags),
+  };
+}
+
+export class Store {
+  constructor(db) { this.db = db; }
+
+  tx(fn) {
+    this.db.exec('BEGIN');
+    try { const r = fn(); this.db.exec('COMMIT'); return r; }
+    catch (e) { this.db.exec('ROLLBACK'); throw e; }
+  }
+
+  getSetting(key, fallback = null) {
+    return this.db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value ?? fallback;
+  }
+  setSetting(key, value) {
+    this.db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(key, String(value));
+  }
+
+  /** Insert games, ignoring ones already stored. Returns how many were new. */
+  insertGames(games) {
+    const stmt = this.db.prepare(`INSERT OR IGNORE INTO games
+      (id, username, url, pgn, white, black, white_elo, black_elo, user_color, user_elo, result, result_detail,
+       time_class, time_control, base_seconds, increment, rated, end_time, eco, opening, opening_family)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    return this.tx(() => {
+      let added = 0;
+      for (const g of games) {
+        added += Number(stmt.run(g.id, g.username, g.url, g.pgn, g.white, g.black, g.whiteElo, g.blackElo,
+          g.userColor, g.userElo, g.result, g.resultDetail, g.timeClass, g.timeControl, g.baseSeconds,
+          g.increment, g.rated, g.endTime, g.eco, g.opening, g.openingFamily).changes);
+      }
+      return added;
+    });
+  }
+
+  /** Rehydrate a stored game into the shape analyseGame expects. */
+  gameForAnalysis(row) {
+    return {
+      id: row.id, pgn: row.pgn, userColor: row.user_color,
+      baseSeconds: row.base_seconds, resultDetail: row.result_detail,
+    };
+  }
+
+  unanalyzedGames(username, { limit = 50, timeClasses = null } = {}) {
+    const rows = this.db.prepare(
+      'SELECT * FROM games WHERE username = ? AND analyzed_at IS NULL ORDER BY end_time DESC',
+    ).all(username);
+    return rows.filter((r) => !timeClasses || timeClasses.includes(r.time_class)).slice(0, limit);
+  }
+
+  saveAnalysis(gameId, result) {
+    const mstmt = this.db.prepare(`INSERT OR REPLACE INTO moves
+      (game_id, ply, color, is_user, san, uci, fen_before, eval_before, eval_after, best_uci, best_san, pv,
+       win_before, win_after, win_drop, accuracy, classification, phase, clock, clock_bucket)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const pstmt = this.db.prepare(`INSERT OR IGNORE INTO puzzles
+      (game_id, ply, fen, color, played_san, played_uci, solutions, best_line, refutation,
+       win_before, win_after_played, win_after_best, classification, phase, clock_bucket, tags, due_at, created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const now = Date.now();
+    this.tx(() => {
+      for (const m of result.moves) {
+        mstmt.run(gameId, m.ply, m.color, m.isUser ? 1 : 0, m.san, m.uci, m.fenBefore, m.evalBefore, m.evalAfter,
+          m.bestUci, m.bestSan, m.pv.join(' '), m.winBefore, m.winAfter, m.winDrop, m.accuracy,
+          m.classification, m.phase, m.clock, m.clockBucket);
+      }
+      for (const p of result.puzzles) {
+        pstmt.run(p.gameId, p.ply, p.fen, p.color, p.playedSan, p.playedUci, json(p.solutions), json(p.bestLine),
+          json(p.refutation), p.winBefore, p.winAfterPlayed, p.winAfterBest, p.classification, p.phase,
+          p.clockBucket, json(p.tags), now, now);
+      }
+      this.db.prepare('UPDATE games SET analyzed_at = ?, user_accuracy = ?, opp_accuracy = ? WHERE id = ?')
+        .run(now, result.userAccuracy, result.oppAccuracy, gameId);
+    });
+  }
+
+  listGames(username, { limit = 200 } = {}) {
+    return this.db.prepare(`SELECT g.id, g.url, g.white, g.black, g.white_elo, g.black_elo, g.user_color, g.result,
+        g.result_detail, g.time_class, g.time_control, g.end_time, g.opening, g.analyzed_at, g.user_accuracy,
+        g.opp_accuracy,
+        (SELECT COUNT(*) FROM moves m WHERE m.game_id = g.id AND m.is_user = 1 AND m.classification = 'blunder') AS blunders,
+        (SELECT COUNT(*) FROM moves m WHERE m.game_id = g.id AND m.is_user = 1 AND m.classification = 'mistake') AS mistakes
+      FROM games g WHERE g.username = ? ORDER BY g.end_time DESC LIMIT ?`).all(username, limit);
+  }
+
+  getGame(id) {
+    const game = this.db.prepare('SELECT * FROM games WHERE id = ?').get(id);
+    if (!game) return null;
+    const moves = this.db.prepare('SELECT * FROM moves WHERE game_id = ? ORDER BY ply').all(id);
+    const puzzles = this.db.prepare('SELECT id, ply FROM puzzles WHERE game_id = ?').all(id);
+    return { game, moves, puzzles };
+  }
+
+  getPuzzle(id) {
+    return puzzleRow(this.db.prepare(`SELECT p.*, g.url AS game_url, g.opening, g.white, g.black, g.time_class
+      FROM puzzles p JOIN games g ON g.id = p.game_id WHERE p.id = ?`).get(id));
+  }
+
+  /** Delete puzzles that repeat an earlier puzzle of the same game (see puzzles.js), with their attempts. */
+  dropRepeatPuzzles() {
+    const rows = this.db.prepare(`SELECT id, game_id, ply, json_extract(best_line, '$.uci[0]') AS best
+      FROM puzzles ORDER BY game_id, ply`).all();
+    const drop = [];
+    let game = null;
+    let kept = [];
+    for (const r of rows) {
+      if (r.game_id !== game) { game = r.game_id; kept = []; }
+      if (isRepeat(kept, r)) drop.push(r.id); else kept.push(r);
+    }
+    if (!drop.length) return 0;
+    this.tx(() => {
+      for (const id of drop) {
+        this.db.prepare('DELETE FROM attempts WHERE puzzle_id = ?').run(id);
+        this.db.prepare('DELETE FROM puzzles WHERE id = ?').run(id);
+      }
+    });
+    return drop.length;
+  }
+
+  /**
+   * Next puzzle to drill. Order: spaced reviews that are due, then puzzles you missed recently
+   * (once they're due again), then new ones (newest games first). A puzzle you tried in the last
+   * few attempts is held back so the same one doesn't keep coming round.
+   */
+  nextPuzzle(username, { now = Date.now(), filter = {}, spacing = 6 } = {}) {
+    const where = ['g.username = ?', 'p.due_at <= ?'];
+    const args = [username, now];
+    if (filter.phase) { where.push('p.phase = ?'); args.push(filter.phase); }
+    if (filter.tag) { where.push('EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value = ?)'); args.push(filter.tag); }
+    if (filter.opening) { where.push('g.opening_family = ?'); args.push(filter.opening); }
+    const pick = (holdBack) => this.db.prepare(`SELECT p.id FROM puzzles p JOIN games g ON g.id = p.game_id
+      WHERE ${where.join(' AND ')}
+        AND p.id NOT IN (SELECT puzzle_id FROM attempts ORDER BY id DESC LIMIT ?)
+      ORDER BY CASE WHEN p.reps = 0 THEN 2 WHEN p.interval_days >= 1 THEN 0 ELSE 1 END,
+        CASE WHEN p.reps = 0 THEN 0 ELSE p.due_at END, g.end_time DESC, p.ply LIMIT 1`).get(...args, holdBack);
+    // with only a few puzzles left, relax the spacing, but never repeat the one just tried if there's another
+    const row = pick(spacing) ?? pick(1) ?? pick(0);
+    return row ? this.getPuzzle(row.id) : null;
+  }
+
+  puzzleCounts(username, now = Date.now()) {
+    return this.db.prepare(`SELECT
+        COUNT(*) AS total,
+        SUM(p.reps = 0) AS fresh,
+        SUM(p.reps > 0 AND p.due_at <= ?) AS due,
+        SUM(p.reps > 0 AND p.interval_days >= 21) AS mastered
+      FROM puzzles p JOIN games g ON g.id = p.game_id WHERE g.username = ?`).get(now, username);
+  }
+
+  recordAttempt(puzzleId, { correct, ms, moveUci, schedule, now = Date.now() }) {
+    this.tx(() => {
+      this.db.prepare('INSERT INTO attempts (puzzle_id, at, correct, ms, move_uci) VALUES (?,?,?,?,?)')
+        .run(puzzleId, now, correct ? 1 : 0, ms ?? null, moveUci ?? null);
+      this.db.prepare(`UPDATE puzzles SET due_at = ?, interval_days = ?, ease = ?, reps = ?, lapses = ?, last_result = ?
+        WHERE id = ?`).run(schedule.dueAt, schedule.intervalDays, schedule.ease, schedule.reps, schedule.lapses,
+        correct ? 'pass' : 'fail', puzzleId);
+    });
+  }
+
+  lessonProgress() {
+    return Object.fromEntries(this.db.prepare('SELECT * FROM lessons').all().map((r) => [r.id, r]));
+  }
+
+  /** Record a lesson result: 'learned' (walked through), 'pass'/'fail' (recall drill), or a position score. */
+  saveLesson(id, { result, schedule, best, now = Date.now() }) {
+    const prev = this.db.prepare('SELECT * FROM lessons WHERE id = ?').get(id);
+    const s = schedule ?? { dueAt: now, intervalDays: 0, ease: prev?.ease ?? 2.5, reps: prev?.reps ?? 0, lapses: prev?.lapses ?? 0 };
+    const newBest = best == null ? prev?.best ?? null : Math.min(best, prev?.best ?? Infinity);
+    this.db.prepare(`INSERT INTO lessons (id, due_at, interval_days, ease, reps, lapses, last_result, best, completed_at)
+      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET due_at = excluded.due_at, interval_days = excluded.interval_days,
+      ease = excluded.ease, reps = excluded.reps, lapses = excluded.lapses, last_result = excluded.last_result,
+      best = excluded.best, completed_at = COALESCE(excluded.completed_at, lessons.completed_at)`)
+      .run(id, s.dueAt, s.intervalDays, s.ease, s.reps, s.lapses, result, newBest,
+        result === 'pass' || result === 'solved' ? now : null);
+    return this.db.prepare('SELECT * FROM lessons WHERE id = ?').get(id);
+  }
+
+  all(sql, ...args) { return this.db.prepare(sql).all(...args); }
+  get(sql, ...args) { return this.db.prepare(sql).get(...args); }
+}

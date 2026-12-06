@@ -1,0 +1,148 @@
+// What your analysed games say: accuracy, rating, where errors cluster, and what to train.
+import { api } from '../api.js';
+import { h, mount, pct, fmtDate, moveNumber, TAG_LABEL, CLOCK_LABEL } from '../dom.js';
+import { lineChart, barRows } from '../charts.js';
+
+const ENDING_LABEL = {
+  timeout: 'Ran out of time', resigned: 'Resigned', checkmated: 'Checkmated', abandoned: 'Abandoned',
+  timevsinsufficient: 'Time (drawn)', agreed: 'Agreed', repetition: 'Repetition', stalemate: 'Stalemate',
+};
+const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+const per100 = (r) => (r.moves ? (100 * r.errors) / r.moves : 0);
+
+/** Zoom the accuracy axis to the data, in steps of 10, never below 0. */
+function accuracyScale(values) {
+  const lo = values.length ? Math.max(0, Math.floor((Math.min(...values) - 5) / 10) * 10) : 0;
+  const step = Math.max(10, Math.ceil((100 - lo) / 4 / 10) * 10);
+  const yTicks = [];
+  for (let t = lo; t <= 100; t += step) yTicks.push(t);
+  return { yMin: lo, yMax: 100, yTicks, yFormat: (v) => `${v}%` };
+}
+
+function tile(label, value, sub) {
+  return h('div.card.tile', h('div.label', label), h('div.value', value), sub ? h('div.sub', sub) : null);
+}
+
+function trainLink(train, link) {
+  if (link) return h('a.btn', { href: link.href }, link.label);
+  if (!train) return null;
+  return h('a.btn', { href: `#/train?${new URLSearchParams(train)}` }, 'Train these puzzles');
+}
+
+function ratingSection(rating) {
+  const classes = [...new Set(rating.map((r) => r.time_class))];
+  if (!classes.length) return null;
+  const counts = Object.fromEntries(classes.map((c) => [c, rating.filter((r) => r.time_class === c).length]));
+  let current = classes.sort((a, b) => counts[b] - counts[a])[0];
+  const holder = h('div');
+  const chips = h('div.chips');
+  const draw = () => {
+    mount(chips, classes.map((c) => h(`button.chip${c === current ? '.on' : ''}`, { onclick: () => { current = c; draw(); } }, `${c} (${counts[c]})`)));
+    const pts = rating.filter((r) => r.time_class === current).map((r) => ({ y: r.user_elo, tip: `${fmtDate(r.end_time)} · ${r.user_elo}` }));
+    const ys = pts.map((p) => p.y);
+    const lo = Math.floor((Math.min(...ys) - 20) / 50) * 50;
+    const hi = Math.ceil((Math.max(...ys) + 20) / 50) * 50;
+    const step = Math.max(50, Math.ceil((hi - lo) / 4 / 50) * 50);
+    const ticks = [];
+    for (let t = lo; t <= hi; t += step) ticks.push(t);
+    mount(holder, lineChart(pts, { yMin: lo, yMax: Math.max(hi, lo + step), yTicks: ticks, height: 180 }));
+  };
+  draw();
+  return h('div.card.stack', h('h2', 'Rating'), chips, holder);
+}
+
+export async function render(main) {
+  const d = await api('/insights');
+  const state = await api('/state');
+
+  if (!d.games.analyzed) {
+    mount(main, h('div.stack',
+      h('h1', 'Insights'),
+      d.recommendations.map((r) => h('div.card.rec.stack', h('h3', r.title), h('p.muted.small', r.detail), h('p', r.advice), trainLink(r.train, r.link))),
+      d.endings.length ? h('div.card.stack', h('h2', 'How you lose'),
+        barRows(d.endings.map((e) => ({ label: ENDING_LABEL[e.key] ?? e.key, value: e.n, display: e.n })))) : null,
+      h('div.card.empty.stack',
+        h('h2', 'No analysed games yet'),
+        h('p.muted', `${d.games.total ?? 0} games imported. Analyse some to see where your points go.`),
+        h('a.btn.primary', { href: '#/setup' }, 'Go to setup'))));
+    return;
+  }
+
+  const acc = d.accuracy.map((g) => g.user_accuracy).filter((x) => x != null);
+  const recent = avg(acc.slice(-10));
+  const before = avg(acc.slice(-20, -10));
+  const delta = recent != null && before != null ? recent - before : null;
+  const c = state.counts ?? {};
+
+  const phaseOrder = ['opening', 'middlegame', 'endgame'];
+  const clockOrder = ['comfortable', 'low', 'time-trouble'];
+  const phases = phaseOrder.map((k) => d.byPhase.find((r) => r.key === k)).filter(Boolean);
+  const clocks = clockOrder.map((k) => d.byClock.find((r) => r.key === k)).filter(Boolean);
+
+  mount(main, h('div.stack',
+    h('h1', 'Insights'),
+    h('div.grid.cols-4',
+      tile('Analysed games', d.games.analyzed, `of ${d.games.total} imported`),
+      tile('Accuracy (last 10)', pct(recent, 1), delta == null ? null : `${delta >= 0 ? '▲' : '▼'} ${Math.abs(delta).toFixed(1)} vs previous 10`),
+      tile('Record', `${d.games.wins}-${d.games.draws}-${d.games.losses}`, 'wins-draws-losses'),
+      h('div.card.tile', h('div.label', 'Puzzles'), h('div.value', `${(c.due ?? 0) + (c.fresh ?? 0)}`),
+        h('div.sub', `ready to train · ${c.mastered ?? 0} mastered`),
+        h('a.btn.primary', { href: '#/train', style: 'margin-top:8px' }, 'Train now'))),
+
+    d.recommendations.length ? h('div.stack',
+      h('h2', 'What to work on'),
+      h('div.grid.cols-2', d.recommendations.map((r) => h('div.card.rec.stack',
+        h('h3', r.title), h('p.muted.small', r.detail), h('p', r.advice), trainLink(r.train, r.link))))) : null,
+
+    h('div.grid.cols-2',
+      h('div.card.stack',
+        h('h2', 'How you lose'),
+        h('p.small.muted', 'Your losses by how they ended (all imported games)'),
+        d.endings.length ? barRows(d.endings.map((e) => ({ label: ENDING_LABEL[e.key] ?? e.key, value: e.n, display: e.n }))) : h('p.muted', 'No losses yet.')),
+      h('div.card.stack',
+        h('h2', 'Where your clock goes'),
+        h('p.small.muted', 'Average seconds you spend per move'),
+        d.timeUse.length ? barRows(phaseOrder.map((k) => d.timeUse.find((t) => t.key === k)).filter(Boolean)
+          .map((t) => ({ label: t.key, value: t.seconds, display: `${t.seconds.toFixed(1)}s`, title: `${t.moves} moves` })))
+          : h('p.muted', 'No clock data yet.'))),
+
+    h('div.card.stack',
+      h('h2', 'Accuracy per game'),
+      h('p.small.muted', matchMedia('(hover: none)').matches ? 'Tap a point for details, tap it again to open the game.' : 'Hover for details, click to open the game.'),
+      lineChart(d.accuracy.map((g) => ({
+        y: g.user_accuracy ?? 0,
+        tip: `${fmtDate(g.end_time)} · ${g.time_class} · ${g.result} · ${pct(g.user_accuracy, 1)} (opp ${pct(g.opp_accuracy, 1)})`,
+      })), { ...accuracyScale(acc), onClick: (i) => { location.hash = `#/game/${encodeURIComponent(d.accuracy[i].id)}`; } })),
+
+    h('div.grid.cols-2',
+      h('div.card.stack',
+        h('h2', 'Errors by game phase'),
+        h('p.small.muted', 'Mistakes + blunders per 100 of your moves'),
+        barRows(phases.map((r) => ({
+          label: r.key, value: per100(r), display: per100(r).toFixed(1),
+          title: `${r.errors} errors (${r.blunders} blunders) in ${r.moves} moves · avg move accuracy ${pct(r.accuracy, 1)}`,
+        })))),
+      h('div.card.stack',
+        h('h2', 'Errors by clock'),
+        h('p.small.muted', 'Mistakes + blunders per 100 moves, by time left'),
+        clocks.length ? barRows(clocks.map((r) => ({
+          label: CLOCK_LABEL[r.key], value: per100(r), display: per100(r).toFixed(1),
+          title: `${r.errors} errors in ${r.moves} moves`,
+        }))) : h('p.muted', 'No clock data.'))),
+
+    h('div.grid.cols-2',
+      h('div.card.stack',
+        h('h2', 'Mistake patterns'),
+        h('p.small.muted', 'Tags on puzzles from your mistakes'),
+        d.tags.length ? barRows(d.tags.map((t) => ({ label: TAG_LABEL[t.tag] ?? t.tag, value: t.n, display: t.n }))) : h('p.muted', 'None yet.')),
+      ratingSection(d.rating)),
+
+    h('div.card.stack',
+      h('h2', 'Recent blunders'),
+      h('div.table-scroll', h('table',
+        h('thead', h('tr', h('th', 'Date'), h('th', 'Move'), h('th', 'Better'), h('th.hide-sm', 'Phase'), h('th.hide-sm', 'Opening'), h('th', 'Win% lost'))),
+        h('tbody', d.worstMoves.map((m) => h('tr.link', { onclick: () => { location.hash = `#/game/${encodeURIComponent(m.game_id)}?ply=${m.ply}`; } },
+          h('td.small', fmtDate(m.end_time)), h('td', `${moveNumber(m.ply)} ${m.san}`), h('td', m.best_san ?? '—'),
+          h('td.hide-sm', m.phase), h('td.hide-sm', m.opening), h('td', m.win_drop.toFixed(0)))))))),
+  ));
+}
