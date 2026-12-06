@@ -1,10 +1,13 @@
 // Learn: opening lines drilled from memory (spaced repetition) and key positions played out vs the engine.
 import { api } from '../api.js';
-import { h, mount } from '../dom.js';
+import { h, mount, headerBottom } from '../dom.js';
 import { createBoard, arrow, Chess } from '../board.js';
 import { BrowserEngine } from '../engine.js';
 import { PRINCIPLES, OPENINGS, POSITIONS, LEVELS, levelFor } from '../curriculum.js';
 import { openingFeedback, openingSummary } from '../principles.js';
+
+/** A line drill, key position or principles game starts over on every visit: open those at the top. */
+export const freshEachVisit = ([kind]) => ['line', 'pos', 'principles'].includes(kind);
 
 export async function render(main, ctx) {
   const [kind, id] = ctx.rest;
@@ -166,6 +169,8 @@ async function drillLine(main, line) {
     if (ply >= line.moves.length) return finish();
     const shapes = learning ? [arrow(uciOf(ply), 'green')] : [];
     board.show(fen, { lastMove: last, movable: true, shapes });
+    // after a "why" question further down, bring the board back for your move
+    if (board.el.getBoundingClientRect().top < headerBottom()) board.el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     const theirNote = ply > 0 && line.notes[ply - 1] && (ply - 1) % 2 !== (line.side === 'w' ? 0 : 1) ? line.notes[ply - 1] : null;
     mount(note,
       ply > 0 ? h('p.small.muted', `${Math.ceil(ply / 2)}${ply % 2 ? '.' : '…'} ${line.moves[ply - 1]}${theirNote ? ' — ' + theirNote : ''}`) : null,
@@ -181,7 +186,7 @@ async function drillLine(main, line) {
       ply++;
       if (whyAt.has(ply - 1)) return askWhy(ply - 1);
       if (!learning && explained) mount(note, h('p.ok', `✓ ${line.moves[ply - 1]} — ${explained}`));
-      setTimeout(step, learning ? 150 : 600);
+      stepTimer = setTimeout(step, learning ? 150 : 600);
       return;
     }
     // Beginners: any move that follows the principles and hangs nothing is fine; then learn the line's move.
@@ -218,7 +223,7 @@ async function drillLine(main, line) {
         ? 'Now try it from memory. It comes back for review in 10 minutes.'
         : mistakes || whyMisses ? `It comes back soon so ${mistakes ? 'the moves' : 'the ideas'} stick.` : `Next review in ${Math.max(1, Math.round(saved.interval_days))} day(s).`),
       h('div.row',
-        learning ? h('button.btn.primary', { onclick: () => window.dispatchEvent(new HashChangeEvent('hashchange')) }, 'Try from memory now') : null,
+        learning ? h('button.btn.primary', { onclick: () => { scrollTo(0, 0); window.dispatchEvent(new HashChangeEvent('hashchange')); } }, 'Try from memory now') : null,
         h('a.btn', { href: '#/learn' }, 'Back to Learn'),
         next ? h('a.btn', { href: `#/learn/line/${next.id}` }, `Next: ${next.title}`) : null));
   }
@@ -247,7 +252,9 @@ async function drillLine(main, line) {
     mount(note, h('p.prompt.ok', `✓ ${line.moves[i]}`), h('p', h('strong', 'Why is it a good move?')), buttons);
   }
 
+  let stepTimer = null;
   step();
+  return () => clearTimeout(stepTimer); // a move played just before leaving doesn't step a board that's gone
 }
 
 function shuffle(xs) {
@@ -304,8 +311,10 @@ async function principlesGame(main, ctx) {
 
   say(h('p.muted', 'Starting Stockfish…'));
   board.show(chess.fen(), { orientation: color, movable: false });
-  engine = await new BrowserEngine().init({ 'Skill Level': 2 });
-  start();
+  // not awaited: the page hands the router its cleanup at once, so leaving while Stockfish starts stops it
+  let left = false;
+  engine = new BrowserEngine();
+  engine.init({ 'Skill Level': 2 }).then(() => { if (!left) start(); }, () => {});
 
   function start() {
     chess = new Chess();
@@ -389,7 +398,7 @@ async function principlesGame(main, ctx) {
       h('div.row', h('button.btn.primary', { type: 'button', onclick: start }, 'Play again'), h('a.btn', { href: '#/' }, 'Back to Today')));
   }
 
-  return () => { over = true; engine?.quit(); };
+  return () => { left = true; over = true; engine?.quit(); };
 }
 
 /** Play out a key position against full-strength Stockfish until the goal is reached. */
@@ -417,11 +426,22 @@ async function practisePosition(main, lesson) {
   const them = lesson.side === 'w' ? 'black' : 'white';
   const goalText = { mate: `Checkmate the ${them} king.`, promote: 'Make a queen (that can\'t be taken right away).', hold: `Hold the draw for ${lesson.par} moves.` }[lesson.goal];
 
+  // each restart is a new run: anything still waiting on Stockfish from an earlier run is dropped
+  let runId = 0;
+  let engineReady = null;
   async function restart() {
+    const id = ++runId;
     chess = new Chess(lesson.fen);
     moves = 0;
     done = false;
-    engine ??= await new BrowserEngine().init({});
+    board.show(chess.fen(), { orientation: lesson.side, movable: false });
+    if (!engineReady) {
+      say(h('p.muted', 'Starting Stockfish…'));
+      engine = new BrowserEngine();
+      engineReady = engine.init({});
+    }
+    await engineReady;
+    if (left || id !== runId) return;
     yourTurn();
   }
 
@@ -435,8 +455,10 @@ async function practisePosition(main, lesson) {
 
   async function hint() {
     if (done || !engine || chess.turn() !== lesson.side) return;
+    const id = runId;
+    await engineReady;
     const { bestmove } = await engine.search(chess.fen(), 'depth 16');
-    if (bestmove) board.cg.setAutoShapes([arrow(bestmove, 'yellow')]);
+    if (bestmove && !done && id === runId) board.cg.setAutoShapes([arrow(bestmove, 'yellow')]);
   }
 
   function goalReached(lastMove) {
@@ -457,8 +479,9 @@ async function practisePosition(main, lesson) {
     if (chess.isDraw()) return finish(false, 'That\'s a draw — not enough material left, or the position repeated.');
     board.show(chess.fen(), { lastMove: uci });
     say(h('p.muted', 'Engine is thinking…'));
+    const id = runId;
     const { bestmove, cp } = await engine.search(chess.fen(), 'depth 14');
-    if (done || !bestmove) return;
+    if (done || id !== runId || !bestmove) return;
     const reply = chess.move({ from: bestmove.slice(0, 2), to: bestmove.slice(2, 4), promotion: bestmove[4] });
     if (hold) {
       const mine = lesson.side === 'w' ? cp : -cp;
@@ -479,15 +502,19 @@ async function practisePosition(main, lesson) {
 
   async function finish(won, why) {
     done = true;
+    const id = runId;
     const last = chess.history({ verbose: true }).at(-1);
     board.show(chess.fen(), { lastMove: last ? last.from + last.to : undefined });
     await api(`/lessons/${lesson.id}`, won ? { result: 'solved', moves } : { result: 'failed' });
+    if (left || id !== runId) return;
     say(
       h(`p.prompt.${won ? 'ok' : 'cls.blunder'}`, !won ? 'Not this time' : lesson.goal === 'hold' ? `✓ Held the draw for ${moves} moves` : `✓ Done in ${moves} moves${moves <= lesson.par ? ' — par or better!' : ''}`),
       won ? h('p', lesson.goal === 'hold' || moves <= lesson.par ? 'Excellent. Do it again tomorrow to make it automatic.' : `Par is ${lesson.par}. Try again and be more efficient: restrict the king first, then bring your king.`) : h('p', why),
       h('div.row', h('button.btn.primary', { onclick: restart }, 'Try again'), h('a.btn', { href: '#/learn' }, 'Back to Learn')));
   }
 
-  await restart();
-  return () => engine?.quit();
+  // not awaited: the router gets the cleanup at once, so leaving while Stockfish starts stops it
+  let left = false;
+  restart();
+  return () => { left = true; done = true; engine?.quit(); };
 }

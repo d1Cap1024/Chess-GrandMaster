@@ -2,7 +2,7 @@
 // same weaknesses) on a spaced-repetition schedule. Timed mode adds a per-puzzle clock; the time-trouble
 // drill sets that clock from what you really had left in the game; themes practise one Lichess motif.
 import { api } from '../api.js';
-import { h, mount, moveNumber, colorName, pct, SYMBOL, TAG_LABEL, CLOCK_LABEL } from '../dom.js';
+import { h, mount, moveNumber, colorName, pct, SYMBOL, TAG_LABEL, CLOCK_LABEL, headerBottom } from '../dom.js';
 import { createBoard, linePlayer, arrow, Chess } from '../board.js';
 import { consequence, clue } from '../explain.js';
 import { threatQuestion, whyItWorks } from '../why.js';
@@ -69,6 +69,14 @@ function chip(params, key, value, label) {
   return h(`a.chip${on ? '.on' : ''}`, { href: `#/train${p.size ? '?' + p : ''}` }, label);
 }
 
+/** A chosen filter stays in sight in its scrolling row (only the row scrolls, not the page). */
+function showChosenChips(main) {
+  for (const on of main.querySelectorAll('.chips.scroll .chip.on')) {
+    const row = on.parentElement;
+    row.scrollLeft += on.getBoundingClientRect().left - row.getBoundingClientRect().left - 16;
+  }
+}
+
 function filterChips(params, think) {
   const toggle = think == null ? null : h(`button.chip${think ? '.on' : ''}`, {
     type: 'button', title: 'Before each puzzle, say what your opponent is threatening',
@@ -92,6 +100,9 @@ function themeChips(params, installed) {
   return h('div.chips.scroll', h('span.chips-label', 'Lichess themes:'),
     Object.entries(THEMES).map(([k, v]) => chip(params, 'theme', k, v)));
 }
+
+/** Every visit loads a new puzzle: open at the top, not where an earlier visit was scrolled. */
+export const freshEachVisit = true;
 
 export async function render(main, { params, state }) {
   const filters = new URLSearchParams(params);
@@ -130,15 +141,16 @@ export async function render(main, { params, state }) {
       h('div.row',
         h('a.btn.primary', { href: none ? '#/setup' : '#/play' }, none ? 'Set up' : 'Play a training game'),
         !publicInstalled && !query ? h('a.btn', { href: '#/setup' }, 'Get Lichess puzzles') : null))));
+    showChosenChips(main); // so the filter can be cleared
     return;
   }
 
   const started = performance.now();
   let answered = false;
-  const feedback = h('div');
+  const feedback = h('div.feedback-slot'); // scrolled to after an answer, clear of the tab bar (style.css)
   const lines = h('div.stack');
   const board = createBoard({ orientation: p.color, onMove: (uci, san) => answer(uci, san) });
-  const next = () => window.dispatchEvent(new HashChangeEvent('hashchange'));
+  const next = () => { scrollTo(0, 0); window.dispatchEvent(new HashChangeEvent('hashchange')); }; // a new puzzle starts at the top
   const attemptUrl = isPublic ? `/public/${p.id}/attempt` : `/puzzles/${p.id}/attempt`;
 
   // ---- timed mode ----
@@ -164,8 +176,11 @@ export async function render(main, { params, state }) {
         drill ? ` You had ${fmtClock(p.clock_before)} left${p.increment ? ` (+${p.increment}s a move)` : ''}; to last about ${MOVES_TO_GO} more moves, that's ${limit}s for this one.` : '');
 
   const threatBox = h('div', { style: 'display:contents' }); // no gap in the side column when empty
+  // on phones the line above the board also says how a try went, so a wrong move never scrolls the board away
+  const toMove = () => [`${colorName(p.color)} to move`, drill ? h('span.small.muted', ` · you had ${fmtClock(p.clock_before)} left: ${limit}s`) : null];
+  const smPrompt = h('div.prompt.only-sm', toMove());
   mount(main, h('div.stack', header, filterChips(params, think), themeChips(params, publicInstalled),
-    h('div.prompt.only-sm', `${colorName(p.color)} to move`, drill ? h('span.small.muted', ` · you had ${fmtClock(p.clock_before)} left: ${limit}s`) : null),
+    smPrompt,
     limit ? h('div.row', { style: 'gap:10px' }, h('div.bar-eval', { style: 'flex:1' }, timerBar), timerText) : null,
     h('div.board-layout', board.el, h('div.side',
       threatBox, // beside the board on wide screens, right under it on phones: you need the position to answer
@@ -181,6 +196,7 @@ export async function render(main, { params, state }) {
           h('button.btn', { onclick: () => answer(null) }, 'Show answer'))),
       feedback, lines))));
   board.show(p.fen, { orientation: p.color, movable: !asking, lastMove: p.last_move });
+  showChosenChips(main);
 
   // ---- think first: what are they threatening? ----
   let threat = null; // the engine's answer, used again to explain the solution
@@ -191,10 +207,12 @@ export async function render(main, { params, state }) {
     let inCheck = false;
     try {
       const r = await api('/threat', { fen: p.fen });
+      if (answered) return; // they showed the answer while the engine looked
       threat = r.threat;
       inCheck = r.inCheck;
       q = inCheck ? null : threatQuestion(p.fen, threat?.uci ?? null, { line: threat?.line });
     } catch { /* engine busy or offline: just let them play */ }
+    if (answered) return;
     const go = () => { if (!answered) board.show(p.fen, { movable: true, lastMove: p.last_move }); };
     if (!q) {
       mount(threatBox, inCheck ? h('div.card', h('p', { style: 'margin:0' }, 'You\'re in check: deal with that first.')) : null);
@@ -211,6 +229,10 @@ export async function render(main, { params, state }) {
         h('p.small', { style: 'margin:0' }, threat ? 'Keep that in mind: your move has to deal with it, or do something even stronger.' : 'Now: checks, captures and threats for you.')));
       if (threat && !answered) board.show(p.fen, { movable: true, lastMove: p.last_move, shapes: [arrow(threat.uci, 'red')] });
       else go();
+      // the question sits under the board on a phone: bring the board (and the line above it) back for the move
+      // (the line above the board is hidden on wider screens that still stack the question under the board)
+      const anchor = smPrompt.offsetParent ? smPrompt : board.el;
+      if (anchor.getBoundingClientRect().top < headerBottom()) anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
     };
     mount(threatBox, h('div.card.stack',
       h('p', { style: 'margin:0' }, h('strong', 'Before you move: '), 'what is your opponent threatening?'),
@@ -227,8 +249,10 @@ export async function render(main, { params, state }) {
   let busy = false;
   let first = null; // the recorded first attempt; it decides when the puzzle comes back
 
+  let giveUpWaiting = false; // Show answer tapped while a move was being checked
   async function answer(uci, san, timedOut = false) {
-    if (answered || (busy && !timedOut)) return;
+    if (answered) return;
+    if (busy && !timedOut) { if (!uci) giveUpWaiting = true; return; }
     busy = true;
     try {
       const ms = Math.round(performance.now() - started);
@@ -243,6 +267,7 @@ export async function render(main, { params, state }) {
       }
       board.show(board.chess.fen(), { lastMove: uci });
       mount(feedback, h('p.muted', `Checking ${san}…`));
+      mount(smPrompt, h('span.muted', `Checking ${san}…`));
       const result = await api(attemptUrl, { uci, ms, retry: !!first, mode, forPuzzle: p.transfer?.for });
       if (answered) return; // the clock ran out while we were checking
       tries++;
@@ -257,37 +282,47 @@ export async function render(main, { params, state }) {
         return showResult({ ...result, schedule: first.schedule, seconds: ms / 1000 }, san);
       }
       showWrong(uci, san, result);
-    } finally { busy = false; }
+    } finally {
+      busy = false;
+      if (giveUpWaiting && !answered) { giveUpWaiting = false; answer(null); } // the tap wasn't lost
+    }
   }
 
   // After seeing the answer, play the position again yourself (not recorded, no clock).
   function retryPuzzle() {
+    clearTimeout(resetTimer);
     answered = false;
+    mount(smPrompt, toMove());
     mount(feedback); mount(lines);
     board.show(p.fen, { movable: true, lastMove: p.last_move });
     board.el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
+  let resetTimer = null;
   function showWrong(uci, san, r) {
+    clearTimeout(resetTimer);
     const c = clue(p.fen, p.solutions[0], p.tags ?? [], tries);
+    // one line, so the board under it doesn't jump on every try
+    mount(smPrompt, h('span.cls.blunder', `✗ ${san} isn't it`), h('span.small', limit ? ' · try again' : ' · clue below'));
     mount(feedback, h('div.feedback.wrong.stack',
       h('div.prompt.cls.blunder', `✗ ${san} isn't it${tries > 1 ? ` (try ${tries})` : ''}`),
       h('p', r.how === 'repeated-game-move' ? `That's the move you played in the game. ${consequence(r, p.win_after_best)}` : consequence(r, p.win_after_best)),
       limit ? null : h('p', h('strong', 'Clue: '), c.text),
       h('div.row',
-        h('button.btn.primary', { onclick: () => { reset(); board.el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, '↺ Try again'),
+        h('button.btn.primary', { onclick: () => { clearTimeout(resetTimer); reset(); board.el.scrollIntoView({ behavior: 'smooth', block: 'center' }); } }, '↺ Try again'),
         h('button.btn', { onclick: () => answer(null) }, 'Show answer')),
       h('p.small.muted', 'The board resets by itself, so you can also just play another move. Only your first try counts for the schedule.')));
-    feedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     // let the wrong move register on the board, then put the position back with the clue on it
     const shapes = [arrow(uci, 'red'), ...(c.square && !limit ? [{ orig: c.square, brush: 'yellow' }] : [])];
     const reset = () => { if (!answered) board.show(p.fen, { movable: true, shapes, lastMove: p.last_move }); };
-    setTimeout(reset, 900);
+    resetTimer = setTimeout(reset, 900);
   }
 
   function showResult(r, san) {
+    clearTimeout(resetTimer); // a wrong try's reset mustn't redraw its arrow later
     const best = p.best_line;
     mount(threatBox);
+    mount(smPrompt, r.correct ? h('span.ok', `✓ ${san}: correct`) : h('span', `The answer: ${best.san[0]}`));
     // why the answer works, in words (the engine's line alone doesn't say)
     const reasons = whyItWorks(p.fen, best.uci, { maxPlies: isPublic ? 20 : 6, threatUci: threat?.uci });
     const why = reasons.length
@@ -345,8 +380,9 @@ export async function render(main, { params, state }) {
   }
 
   const onKey = (e) => {
+    if (e.target.closest?.('input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey) return; // typing in Ask GM
     if (e.key === 'n' && answered) next();
   };
   window.addEventListener('keydown', onKey);
-  return () => { stopTimer(); window.removeEventListener('keydown', onKey); };
+  return () => { stopTimer(); clearTimeout(resetTimer); window.removeEventListener('keydown', onKey); };
 }

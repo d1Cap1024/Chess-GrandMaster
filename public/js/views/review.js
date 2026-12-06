@@ -24,7 +24,8 @@ export async function render(main, { rest, params }) {
 
   let idx = Math.min(n, Math.max(0, Number(params.get('ply') ?? -1) + 1));
   const board = createBoard({ orientation: game.user_color });
-  const info = h('div.card.stack');
+  const info = h('div.card.stack.review-info'); // a steady height on phones, so the move list below doesn't jump
+  let ask = null;
   const buttons = [];
   const list = h('div.moves');
   for (let ply = 0; ply < n; ply++) {
@@ -73,7 +74,7 @@ export async function render(main, { rest, params }) {
           h('button.btn', { onclick: () => go(n), 'aria-label': 'End' }, '⏭'),
           h('span.small.muted.hide-sm', '← → keys'))),
       h('div.side', analyseBtn, guessing ? null : resultCard(), info,
-        analysed && !guessing ? askPanel(() => {
+        ask = analysed && !guessing ? askPanel(() => {
           const next = history[idx];
           const r = next ? byPly.get(idx) : null;
           const bad = r && ['mistake', 'blunder', 'inaccuracy'].includes(r.classification);
@@ -107,11 +108,12 @@ export async function render(main, { rest, params }) {
     const flags = [...flagged].sort((a, b) => a - b);
     mount(info,
       h('p', { style: 'margin:0' }, h('strong', 'Find your mistakes first. '), 'Step through the game and flag the moves where you think you went wrong. The engine\'s verdict stays hidden until you check.'),
-      last == null
-        ? h('p.small.muted', 'Start position. Step forward with ▶ or tap a move.')
-        : h('div.row', h('strong', `${moveNumber(last)} ${history[last].san}`), h('span.badge', mineLast ? 'you' : 'opponent')),
-      mineLast ? h(`button.btn${flagged.has(last) ? '.primary' : ''}`, { type: 'button', onclick: () => toggleFlag(last) },
-        flagged.has(last) ? '🚩 Flagged: tap to unflag' : '🚩 I think this was a mistake') : null,
+      // the same shape at the start as on every move, so the card doesn't change height on the first step
+      h('div.row', last == null ? [h('strong', 'Start position'), h('span.badge', 'step with ▶')]
+        : [h('strong', `${moveNumber(last)} ${history[last].san}`), h('span.badge', mineLast ? 'you' : 'opponent')]),
+      // always there (greyed out on their moves) so the card keeps its height as you step through the game
+      h(`button.btn${mineLast && flagged.has(last) ? '.primary' : ''}`, { type: 'button', disabled: !mineLast, style: 'align-self:flex-start', onclick: () => toggleFlag(last) },
+        !mineLast ? '🚩 Only your own moves can be flagged' : flagged.has(last) ? '🚩 Flagged: tap to unflag' : '🚩 I think this was a mistake'),
       h('p.small.muted', { style: 'margin:0' }, flags.length ? `Your flags: ${flags.map((p) => `${moveNumber(p)} ${history[p].san}`).join(', ')}` : 'No flags yet.'),
       h('button.btn.primary', { type: 'button', onclick: submit, style: 'align-self:flex-start' }, flags.length ? 'Check my answers' : 'I found no mistakes: check'));
   }
@@ -127,6 +129,16 @@ export async function render(main, { rest, params }) {
     location.hash = `#/game/${encodeURIComponent(game.id)}${first != null ? `?ply=${first}` : ''}`;
   }
 
+  // Follow the current move inside the move list only. scrollIntoView would also scroll the page to the list,
+  // which on a phone sits below the board: every arrow tap would move the board out of view.
+  function keepInList(el) {
+    const list = el?.closest('.moves');
+    if (!list) return;
+    const a = list.getBoundingClientRect(), r = el.getBoundingClientRect();
+    if (r.top < a.top) list.scrollTop -= a.top - r.top;
+    else if (r.bottom > a.bottom) list.scrollTop += r.bottom - a.bottom;
+  }
+
   function go(i) {
     idx = Math.max(0, Math.min(n, i));
     const last = idx > 0 ? history[idx - 1] : null;
@@ -134,7 +146,8 @@ export async function render(main, { rest, params }) {
     const shapes = here?.best_uci && !guessing ? [arrow(here.best_uci, 'blue')] : [];
     board.show(fens[idx], { lastMove: last ? last.from + last.to : undefined, shapes });
     buttons.forEach((b, j) => b.classList.toggle('current', j === idx - 1));
-    buttons[idx - 1]?.scrollIntoView({ block: 'nearest' });
+    if (idx === 0) list.scrollTop = 0; else keepInList(buttons[idx - 1]);
+    ask?.refresh(); // its suggestions are about the move on the board
     graph?.setCurrent(idx);
 
     if (guessing) return guessPanel();

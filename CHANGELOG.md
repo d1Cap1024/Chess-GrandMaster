@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.4.1
+
+Phone fixes. Every screen was tested on a phone-sized browser; what moved, jumped or stopped responding:
+
+- **Boards**: a swipe that starts on a look-only board (Review, Is it safe?, a puzzle after you've moved) scrolls the
+  page; a board you're moving on doesn't. Playing as Black works again after the board flips.
+- **Review**: the arrows step through the game without moving the page; the move list follows the current move and
+  the panel under the board keeps its height.
+- **Back and Forward** return to where you were on the page, even after a reload; pages that start something new
+  (a puzzle, a game, a drill) open at the top. A slow page no longer draws over the one you moved on to.
+- **Train**: the line above the board says what happened (wrong move, checking, result), so the board stays in
+  view; Show answer tapped while a move is being checked isn't lost; the board comes back after the threat question.
+- **Is it safe?**: the move, the board and both answers fit on one screen; the verdict, then Next, then the details.
+- **Key positions and the principles game** show the board while Stockfish starts, and stop it if you leave.
+  Leaving Play while the engines load stops them too.
+- **Setup**: a finished import or analysis no longer wipes what you're typing or have changed in another form.
+- **Play**: a long warning no longer zooms the page out; the coach's choices appear above the tab bar.
+- Ask GM answers always match the move on the board; chart tooltips close when you tap elsewhere; text fields don't
+  zoom the page on iPhone.
+
 ## 0.4.0
 
 A coach that knows how players at each rating really play, and training that turns into results in your real games:

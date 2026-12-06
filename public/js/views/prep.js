@@ -1,7 +1,7 @@
 // Your opening prep: down the moves you usually play, what players at your level really answer, what to do
 // against each reply, and the traps most players at your level fall into.
 import { api } from '../api.js';
-import { h, mount, pct } from '../dom.js';
+import { h, mount, pct, headerBottom } from '../dom.js';
 import { createBoard, arrow, Chess } from '../board.js';
 
 const lineText = (sans) => sans.map((s, i) => (i % 2 === 0 ? `${i / 2 + 1}.${s}` : s)).join(' ');
@@ -31,13 +31,19 @@ export async function render(main, ctx) {
     h('a.btn', { href: '#/play', style: 'align-self:flex-start' }, 'Practise against these in Play'));
   if (!r.nodes.length) { mount(list, h('p.muted', 'Not enough data for this colour yet.')); return; }
 
-  const show = (fen, shapes = []) => board.show(fen, { orientation: color, shapes });
+  const show = (fen, shapes = [], btn = null) => {
+    board.show(fen, { orientation: color, shapes });
+    for (const b of list.querySelectorAll('button.lesson.current')) b.classList.remove('current');
+    btn?.classList.add('current');
+    // on a phone the replies are below the board: bring it back so the tap visibly does something
+    if (btn && board.el.getBoundingClientRect().top < headerBottom()) board.el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
   mount(list, r.nodes.map((node) => h('div.card.stack',
     h('h3', { style: 'margin:0' }, node.line.length ? `After ${lineText(node.line)}` : 'The first move'),
     h('div.lesson-list', node.replies.map((rep) => {
       const shapes = [rep.best && arrow(uciOf(rep.fen, rep.best) ?? '', 'green'), rep.trap && arrow(uciOf(rep.fen, rep.trap.san) ?? '', 'red')].filter((s) => s && s.orig);
       const yoursOk = rep.yourAnswer && rep.yourAnswer === rep.best;
-      return h('button.lesson', { type: 'button', style: 'text-align:left;width:100%', onclick: () => show(rep.fen, shapes) },
+      return h('button.lesson', { type: 'button', style: 'text-align:left;width:100%', onclick: (e) => show(rep.fen, shapes, e.currentTarget) },
         h('div', { style: 'flex:1' },
           h('div', h('strong', rep.san), rep.share != null ? h('span.small.muted', ` · ${pct(rep.share * 100)} of players at your level`) : h('span.small.muted', ' · played against you'),
             rep.punish ? h('span.badge', { style: 'margin-left:6px' }, 'their mistake') : null),

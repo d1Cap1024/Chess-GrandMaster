@@ -10,7 +10,8 @@ const DEPTHS = [
 ];
 const SITE_NAME = { chesscom: 'Chess.com', lichess: 'Lichess' };
 
-const rerender = () => window.dispatchEvent(new HashChangeEvent('hashchange'));
+// Re-run the router so Setup redraws with fresh data; never once you've moved to another page.
+const rerender = () => { if (/^#\/setup\b/.test(location.hash)) window.dispatchEvent(new HashChangeEvent('hashchange')); };
 
 function ago(ms) {
   const mins = Math.round((Date.now() - ms) / 60000);
@@ -156,6 +157,7 @@ function shareCard(state) {
   box.addEventListener('change', async () => {
     try {
       await api('/profiles/share', { share: box.checked });
+      box.defaultChecked = box.checked; // saved: not an unsaved edit
       msg.textContent = box.checked ? 'You\'re in the weekly comparison.' : 'You\'re hidden from the weekly comparison.';
       msg.className = 'small muted';
     } catch (err) { msg.textContent = err.message; msg.className = 'small error'; box.checked = !box.checked; }
@@ -190,6 +192,7 @@ function coachCard(state) {
     box.addEventListener('change', async () => {
       try {
         await api('/profiles/coach', { [key]: box.checked });
+        box.defaultChecked = box.checked; // saved: not an unsaved edit
         msg.textContent = box.checked ? on : off;
         msg.className = 'small muted';
       } catch (err) { msg.textContent = err.message; msg.className = 'small error'; box.checked = !box.checked; }
@@ -245,7 +248,7 @@ export async function render(main, { state }) {
         setPlayer(r.username);
         status.textContent = 'Importing…';
         status.className = 'small muted';
-        window.dispatchEvent(new Event('gm:job-started'));
+        window.dispatchEvent(new CustomEvent('gm:job-started', { detail: { form: importForm } }));
         if (switched) rerender(); // show the new player everywhere
       } catch (err) { status.textContent = err.message; status.className = 'small error'; }
     },
@@ -275,7 +278,7 @@ export async function render(main, { state }) {
         });
         analyseStatus.textContent = 'Analysis started. You can start training as soon as the first games finish.';
         analyseStatus.className = 'small muted';
-        window.dispatchEvent(new Event('gm:job-started'));
+        window.dispatchEvent(new CustomEvent('gm:job-started', { detail: { form: analyseForm } }));
       } catch (err) { analyseStatus.textContent = err.message; analyseStatus.className = 'small error'; }
     },
   },
@@ -340,8 +343,31 @@ export async function render(main, { state }) {
       if (status.textContent.startsWith('Importing')) status.textContent = 'Imported. Now analysing them (see below).';
     }
   };
-  // Re-run the router so this view re-renders with fresh counts (and its cleanup runs).
+  // When a job finishes, redraw with fresh counts, but not over something you're typing or have changed:
+  // then wait until you leave the field.
+  const editing = () => [...main.querySelectorAll('input, select, textarea')].some((el) => el === document.activeElement
+    || (el.type === 'checkbox' || el.type === 'radio' ? el.checked !== el.defaultChecked
+      : el.tagName === 'SELECT' ? el.selectedIndex !== Math.max(0, [...el.options].findIndex((o) => o.defaultSelected))
+      : el.value !== el.defaultValue));
+  let waiting = false;
+  const onDone = () => { if (editing()) waiting = true; else rerender(); };
+  // starting a job submits its form: what was chosen in that form (only) is no longer an unsaved change
+  const onStarted = (e) => {
+    const form = e.detail?.form;
+    if (!form || !main.contains(form)) return;
+    for (const el of form.querySelectorAll('input, select, textarea')) {
+      if (el.tagName === 'SELECT') for (const o of el.options) o.defaultSelected = o.selected;
+      else if (el.type === 'checkbox' || el.type === 'radio') el.defaultChecked = el.checked;
+      else if (el.type !== 'password') el.defaultValue = el.value;
+    }
+  };
+  window.addEventListener('gm:job-started', onStarted);
+  const onBlur = () => setTimeout(() => { if (waiting && !editing()) { waiting = false; rerender(); } }, 0);
   window.addEventListener('gm:job', onJob);
-  window.addEventListener('gm:job-done', rerender);
-  return () => { window.removeEventListener('gm:job', onJob); window.removeEventListener('gm:job-done', rerender); };
+  window.addEventListener('gm:job-done', onDone);
+  main.addEventListener('focusout', onBlur);
+  return () => {
+    window.removeEventListener('gm:job', onJob); window.removeEventListener('gm:job-done', onDone);
+    window.removeEventListener('gm:job-started', onStarted); main.removeEventListener('focusout', onBlur);
+  };
 }

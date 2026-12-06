@@ -41,3 +41,6 @@ export const TAG_LABEL = {
   collapsed: 'Collapsed', 'bad-capture': 'Bad capture',
 };
 export const CLOCK_LABEL = { comfortable: 'Plenty of time', low: 'Low on time', 'time-trouble': 'Time trouble' };
+
+/** Where the sticky header ends: anything above this line is hidden under it. */
+export const headerBottom = () => document.querySelector('header.top')?.getBoundingClientRect().bottom ?? 0;

@@ -53,6 +53,9 @@ function terminalCp(chess) {
   return null;
 }
 
+/** Every visit starts a new game: open at the top. */
+export const freshEachVisit = true;
+
 export async function render(main, { state, params } = {}) {
   const convert = params?.get('convert') === '1';
   let won = null; // in convert mode: { position, total, won } from the server
@@ -177,9 +180,10 @@ export async function render(main, { state, params } = {}) {
     return spent;
   }
 
+  let left = false; // this page has been left
   async function start({ scroll = true } = {}) {
     if (convert && !won?.position) return;
-    gameId++;
+    const id = ++gameId;
     finished = false;
     stopClock();
     opponent?.quit(); coach?.quit();
@@ -192,10 +196,16 @@ export async function render(main, { state, params } = {}) {
     drawClock();
     say(h('p.muted', 'Loading engines…'));
     style = styleSel.value;
-    opponent = await new BrowserEngine().init(style === 'human' ? {} : levelCfg.uciElo
-      ? { UCI_LimitStrength: 'true', UCI_Elo: levelCfg.uciElo }
-      : { 'Skill Level': levelCfg.skill });
-    coach = await new BrowserEngine().init({});
+    // kept in opponent/coach before they're ready, so leaving the page (or New game again) stops them
+    const opp = opponent = new BrowserEngine();
+    const co = coach = new BrowserEngine();
+    await Promise.all([
+      opp.init(style === 'human' ? {} : levelCfg.uciElo
+        ? { UCI_LimitStrength: 'true', UCI_Elo: levelCfg.uciElo }
+        : { 'Skill Level': levelCfg.skill }),
+      co.init({}),
+    ]);
+    if (id !== gameId || left) { opp.quit(); co.quit(); return; } // another New game, or the page was left
     startFen = convert ? won.position.fen : undefined;
     chess = new Chess(startFen);
     record.length = 0;
@@ -256,15 +266,19 @@ export async function render(main, { state, params } = {}) {
     const mode = COACH[Number(coachSel.value)];
     if (mode.stop.includes(cls) || (mode.hang && hung)) {
       board.show(chess.fen(), { lastMove: uci });
-      say(
-        h(`div.prompt.cls.${cls}`, hung ? `✗ ${san} leaves your ${PIECE[hung.type]} on ${hung.square} to be taken` : `${SYMBOL[cls]} ${san} is ${cls === 'inaccuracy' ? 'an' : 'a'} ${cls}`),
-        h('p', consequence({ ...describe(fenBefore, uci), reply: describe(chess.fen(), after.bestmove), winAfter: wa }, wb)),
-        h('p.small', hung ? 'Before every move: what can they take after it?' : 'Look again: what does your opponent threaten, and what can you take or check?'),
-        clockCfg.base ? h('p.small.muted', 'Your clock is paused while you think about it.') : null,
-        h('div.row',
+      // the choice first, right under the board, then why
+      const choice = h('div.row.feedback-slot',
           h('button.btn.primary', { onclick: () => { chess.undo(); setEval(before.cp); userTurn(); } }, 'Take it back'),
           h('button.btn', { onclick: () => { board.cg.setAutoShapes([arrow(before.bestmove, 'green')]); } }, 'Show best move'),
-          h('button.btn', { onclick: () => commit() }, 'Play it anyway')));
+          h('button.btn', { onclick: () => commit() }, 'Play it anyway'));
+      say(
+        h(`div.prompt.cls.${cls}`, { style: 'white-space:normal' }, hung ? `✗ ${san} leaves your ${PIECE[hung.type]} on ${hung.square} to be taken` : `${SYMBOL[cls]} ${san} is ${cls === 'inaccuracy' ? 'an' : 'a'} ${cls}`),
+        choice,
+        h('p', consequence({ ...describe(fenBefore, uci), reply: describe(chess.fen(), after.bestmove), winAfter: wa }, wb)),
+        h('p.small', hung ? 'Before every move: what can they take after it?' : 'Look again: what does your opponent threaten, and what can you take or check?'),
+        clockCfg.base ? h('p.small.muted', 'Your clock is paused while you think about it.') : null);
+      // the game can't go on until you choose: make sure the choice isn't under the tab bar
+      choice.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       return;
     }
     commit();
@@ -386,5 +400,5 @@ export async function render(main, { state, params } = {}) {
   }
   if (convert) loadWon();
 
-  return () => { gameId++; finished = true; clearInterval(ticker); opponent?.quit(); coach?.quit(); };
+  return () => { left = true; gameId++; finished = true; clearInterval(ticker); opponent?.quit(); coach?.quit(); };
 }

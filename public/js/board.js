@@ -20,6 +20,17 @@ const side = (c) => (c === 'w' ? 'white' : 'black');
  * A board element. `show(fen, { lastMove, orientation, movable, shapes })`.
  * When `movable` is true the side to move can play; `onMove(uci, san, chess)` fires after a legal move.
  */
+// Boards still in use. Chessground adds listeners to the whole document; a board that's left the page is
+// destroyed so they don't pile up over a long session.
+const live = new Set();
+export function destroyDetachedBoards() {
+  for (const b of live) {
+    if (b.el.isConnected) continue;
+    b.destroy();
+    live.delete(b);
+  }
+}
+
 export function createBoard({ orientation = 'w', onMove } = {}) {
   const el = h('div.board-wrap');
   const base = {
@@ -36,7 +47,9 @@ export function createBoard({ orientation = 'w', onMove } = {}) {
   let cg = null;
   let chess = new Chess();
 
+  let destroyed = false;
   function show(fen, opts = {}) {
+    if (destroyed) return; // its page is gone (a timer or a late reply can still call this)
     chess = new Chess(fen);
     const turn = side(chess.turn());
     const config = {
@@ -49,8 +62,12 @@ export function createBoard({ orientation = 'w', onMove } = {}) {
         : { color: undefined, dests: new Map() },
     };
     if (opts.orientation) config.orientation = side(opts.orientation);
-    if (cg) cg.set(config);
+    // Interactive while chessground (re)builds itself: it only attaches its touch handlers to a board that
+    // isn't view-only at that moment. A flip of orientation rebuilds the board before the rest of a set() is
+    // applied, so this goes first, on its own. Look-only is applied again right after.
+    if (cg) { cg.set({ viewOnly: false }); cg.set(config); }
     else cg = Chessground(el, { ...base, ...config, movable: { ...base.movable, ...config.movable } });
+    lookOnly(!opts.movable);
     cg.setAutoShapes(opts.shapes ?? []);
   }
 
@@ -60,10 +77,20 @@ export function createBoard({ orientation = 'w', onMove } = {}) {
     const move = chess.move({ from: orig, to: dest, promotion: promo });
     const uci = orig + dest + (promo ?? '');
     cg.set({ fen: chess.fen(), turnColor: side(chess.turn()), check: chess.inCheck() ? side(chess.turn()) : false, movable: { color: undefined, dests: new Map() } });
+    lookOnly(true); // until the view lets you move again
     onMove?.(uci, move.san, chess);
   }
 
-  return { el, show, get cg() { return cg; }, get chess() { return chess; } };
+  // A board you can only look at lets a swipe scroll the page, even one starting on a piece: chessground
+  // stops touches (to drag) unless it's view-only, and touch-action stays pan-y (style.css). It is built
+  // interactive (so its touch handlers exist) and switched, since view-only is checked on every touch.
+  function lookOnly(yes) {
+    el.classList.toggle('movable', !yes);
+    cg?.set({ viewOnly: yes });
+  }
+  const board = { el, show, destroy: () => { destroyed = true; cg?.destroy(); cg = null; }, get cg() { return cg; }, get chess() { return chess; } };
+  live.add(board);
+  return board;
 }
 
 export const arrow = (uci, brush = 'green') => ({ orig: uci.slice(0, 2), dest: uci.slice(2, 4), brush });

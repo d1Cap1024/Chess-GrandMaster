@@ -118,6 +118,8 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: .85rem
 
 /* classifications: always paired with a text label or symbol */
 .cls { font-weight: 600; white-space: nowrap; }
+/* short labels ("?? blunder") stay on one line; whole sentences in those colours wrap like any text */
+p.cls, div.cls, li.cls { white-space: normal; }
 .cls.inaccuracy { color: var(--inaccuracy); }
 .cls.mistake { color: var(--mistake); }
 .cls.blunder { color: var(--blunder); }
@@ -138,6 +140,7 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: .85rem
 }
 .moves button:hover, .line button:hover { background: var(--surface-2); }
 .moves button.current, .line button.current { background: var(--accent); color: var(--accent-ink); }
+.moves button.current .cls, .line button.current .cls { color: inherit; } /* ?? on the highlight would be unreadable */
 .line { display: flex; flex-wrap: wrap; gap: 2px; align-items: baseline; }
 .line .num { color: var(--text-2); font-size: .85rem; }
 .sym { font-weight: 700; margin-left: 2px; }
@@ -192,12 +195,14 @@ tbody tr.link:hover { background: var(--surface-2); }
 .lesson:hover { background: var(--surface-2); }
 button.lesson { width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--border); border-radius: 0; font: inherit; color: inherit; cursor: pointer; }
 button.lesson:first-child { border-top: 0; }
+button.lesson.current { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--accent); }
 details.card summary { cursor: pointer; }
 .clock { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; text-align: center; padding: 4px; border-radius: 8px; background: var(--surface); border: 1px solid var(--border); }
 .clock.low { color: var(--blunder); border-color: var(--blunder); }
 
-/* dragging a piece must never scroll the page */
-.cg-wrap { touch-action: none; }
+/* dragging a piece must never scroll the page; a board you can only look at scrolls like the rest of it */
+.cg-wrap { touch-action: pan-y; }
+.board-wrap.movable.cg-wrap { touch-action: none; } /* chessground puts .cg-wrap on .board-wrap itself */
 .only-sm { display: none; }
 .nav-buttons { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 
@@ -258,8 +263,10 @@ details.card summary { cursor: pointer; }
   .bar-row { grid-template-columns: 7.5em 1fr 3em; gap: 8px; }
   th, td { padding: 8px 6px; }
   .prompt { font-size: 1.05rem; }
-  .feedback { scroll-margin-bottom: 96px; }
-  .board-wrap, .clock { scroll-margin-top: 70px; }
+  .review-info { min-height: 184px; }
+  .safe-panel { padding: 2px 0 0; border: 0; background: none; box-shadow: none; }
+  .feedback, .feedback-slot { scroll-margin-bottom: calc(96px + env(safe-area-inset-bottom)); scroll-margin-top: 70px; }
+  .board-wrap, .clock, .prompt.only-sm { scroll-margin-top: calc(64px + env(safe-area-inset-top)); }
 }
 
 /* "new version" bar */
@@ -330,3 +337,6 @@ tr.me td { font-weight: 600; }
 .skill .meter span { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 4px; }
 .skill .meter i { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--text); }
 .skill.focus { background: color-mix(in srgb, var(--accent) 6%, transparent); margin: 0 -18px; padding: 12px 18px; }
+@media (max-width: 640px) { .skill.focus { margin: 0 -14px; padding: 12px 14px; } } /* cards have 14px padding there */
+/* touch screens of any width (a phone on its side, a tablet): 16px inputs stop iOS zooming in on focus */
+@media (pointer: coarse) { input, select, textarea { font-size: 16px; } }

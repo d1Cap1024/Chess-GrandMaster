@@ -79,6 +79,12 @@ export function lineChart(points, { yMin = 0, yMax = 100, yTicks = [0, 25, 50, 7
     onClick?.(i);
   });
   if (onClick) svg.style.cursor = 'pointer';
+  // a tap anywhere else puts a touch tooltip away (there's no "mouse leaves" on a phone)
+  const outside = (evt) => {
+    if (!wrap.isConnected) { document.removeEventListener('pointerdown', outside); return; }
+    if (shown !== -1 && !wrap.contains(evt.target)) hide();
+  };
+  document.addEventListener('pointerdown', outside);
   return wrap;
 }
 
