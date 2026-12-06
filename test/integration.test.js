@@ -26,7 +26,7 @@ test('analyse → store → puzzle → insights', { timeout: 120_000 }, async ()
     assert.deepEqual(puzzle.refutation.san.slice(0, 1), ['Qh4#']);
 
     const store = openDb(':memory:');
-    store.setSetting('username', 'tester');
+    store.addProfile('tester');
     assert.equal(store.insertGames([game]), 1);
     assert.equal(store.insertGames([game]), 0);
     store.saveAnalysis(game.id, result);

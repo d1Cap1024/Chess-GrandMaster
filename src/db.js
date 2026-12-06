@@ -31,9 +31,11 @@ CREATE TABLE IF NOT EXISTS puzzles (
   lapses INT DEFAULT 0, last_result TEXT, created_at INT,
   UNIQUE (game_id, ply)
 );
+CREATE TABLE IF NOT EXISTS profiles (username TEXT PRIMARY KEY, created_at INT);
 CREATE TABLE IF NOT EXISTS lessons (
-  id TEXT PRIMARY KEY, due_at INT, interval_days REAL DEFAULT 0, ease REAL DEFAULT 2.5, reps INT DEFAULT 0,
-  lapses INT DEFAULT 0, last_result TEXT, best INT, completed_at INT
+  username TEXT NOT NULL, id TEXT NOT NULL, due_at INT, interval_days REAL DEFAULT 0, ease REAL DEFAULT 2.5,
+  reps INT DEFAULT 0, lapses INT DEFAULT 0, last_result TEXT, best INT, completed_at INT,
+  PRIMARY KEY (username, id)
 );
 CREATE TABLE IF NOT EXISTS attempts (
   id INTEGER PRIMARY KEY AUTOINCREMENT, puzzle_id INT NOT NULL, at INT NOT NULL,
@@ -46,9 +48,33 @@ export function openDb(path) {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   db.exec(SCHEMA);
+  migrate(db);
   const store = new Store(db);
   store.dropRepeatPuzzles();
   return store;
+}
+
+/** Bring databases from the single-player version up to date. */
+function migrate(db) {
+  const owner = db.prepare("SELECT value FROM settings WHERE key = 'username'").get()?.value ?? null;
+  // lesson progress used to be global; it belonged to the one player there was
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('lessons') WHERE name = 'username'").get()) {
+    db.exec('BEGIN');
+    db.exec(`ALTER TABLE lessons RENAME TO lessons_old;
+      CREATE TABLE lessons (
+        username TEXT NOT NULL, id TEXT NOT NULL, due_at INT, interval_days REAL DEFAULT 0, ease REAL DEFAULT 2.5,
+        reps INT DEFAULT 0, lapses INT DEFAULT 0, last_result TEXT, best INT, completed_at INT,
+        PRIMARY KEY (username, id));`);
+    if (owner) {
+      db.prepare(`INSERT INTO lessons SELECT ?, id, due_at, interval_days, ease, reps, lapses, last_result, best, completed_at
+        FROM lessons_old`).run(owner);
+    }
+    db.exec('DROP TABLE lessons_old; COMMIT');
+  }
+  // everyone with games, plus the old single player, has a profile
+  const now = Date.now();
+  if (owner) db.prepare('INSERT OR IGNORE INTO profiles VALUES (?, ?)').run(owner, now);
+  db.prepare('INSERT OR IGNORE INTO profiles SELECT DISTINCT username, ? FROM games').run(now);
 }
 
 const json = (v) => JSON.stringify(v);
@@ -90,8 +116,12 @@ export class Store {
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     return this.tx(() => {
       let added = 0;
+      const owner = this.db.prepare('SELECT username FROM games WHERE id = ?');
       for (const g of games) {
-        added += Number(stmt.run(g.id, g.username, g.url, g.pgn, g.white, g.black, g.whiteElo, g.blackElo,
+        // two players here may have played each other: each keeps their own copy of the game
+        const taken = owner.get(g.id);
+        const id = taken && taken.username !== g.username ? `${g.id}~${g.username}` : g.id;
+        added += Number(stmt.run(id, g.username, g.url, g.pgn, g.white, g.black, g.whiteElo, g.blackElo,
           g.userColor, g.userElo, g.result, g.resultDetail, g.timeClass, g.timeControl, g.baseSeconds,
           g.increment, g.rated, g.endTime, g.eco, g.opening, g.openingFamily).changes);
       }
@@ -158,7 +188,7 @@ export class Store {
   }
 
   getPuzzle(id) {
-    return puzzleRow(this.db.prepare(`SELECT p.*, g.url AS game_url, g.opening, g.white, g.black, g.time_class
+    return puzzleRow(this.db.prepare(`SELECT p.*, g.username AS owner, g.url AS game_url, g.opening, g.white, g.black, g.time_class
       FROM puzzles p JOIN games g ON g.id = p.game_id WHERE p.id = ?`).get(id));
   }
 
@@ -196,7 +226,8 @@ export class Store {
     if (filter.opening) { where.push('g.opening_family = ?'); args.push(filter.opening); }
     const pick = (holdBack) => this.db.prepare(`SELECT p.id FROM puzzles p JOIN games g ON g.id = p.game_id
       WHERE ${where.join(' AND ')}
-        AND p.id NOT IN (SELECT puzzle_id FROM attempts ORDER BY id DESC LIMIT ?)
+        AND p.id NOT IN (SELECT a.puzzle_id FROM attempts a JOIN puzzles p2 ON p2.id = a.puzzle_id
+          JOIN games g2 ON g2.id = p2.game_id WHERE g2.username = g.username ORDER BY a.id DESC LIMIT ?)
       ORDER BY CASE WHEN p.reps = 0 THEN 2 WHEN p.interval_days >= 1 THEN 0 ELSE 1 END,
         CASE WHEN p.reps = 0 THEN 0 ELSE p.due_at END, g.end_time DESC, p.ply LIMIT 1`).get(...args, holdBack);
     // with only a few puzzles left, relax the spacing, but never repeat the one just tried if there's another
@@ -223,22 +254,29 @@ export class Store {
     });
   }
 
-  lessonProgress() {
-    return Object.fromEntries(this.db.prepare('SELECT * FROM lessons').all().map((r) => [r.id, r]));
+  profiles() {
+    return this.db.prepare(`SELECT p.username, (SELECT COUNT(*) FROM games g WHERE g.username = p.username) AS games
+      FROM profiles p ORDER BY p.created_at, p.rowid`).all();
+  }
+  hasProfile(username) { return !!this.db.prepare('SELECT 1 FROM profiles WHERE username = ?').get(username); }
+  addProfile(username) { this.db.prepare('INSERT OR IGNORE INTO profiles VALUES (?, ?)').run(username, Date.now()); }
+
+  lessonProgress(username) {
+    return Object.fromEntries(this.db.prepare('SELECT * FROM lessons WHERE username = ?').all(username).map((r) => [r.id, r]));
   }
 
   /** Record a lesson result: 'learned' (walked through), 'pass'/'fail' (recall drill), or a position score. */
-  saveLesson(id, { result, schedule, best, now = Date.now() }) {
-    const prev = this.db.prepare('SELECT * FROM lessons WHERE id = ?').get(id);
+  saveLesson(username, id, { result, schedule, best, now = Date.now() }) {
+    const prev = this.db.prepare('SELECT * FROM lessons WHERE username = ? AND id = ?').get(username, id);
     const s = schedule ?? { dueAt: now, intervalDays: 0, ease: prev?.ease ?? 2.5, reps: prev?.reps ?? 0, lapses: prev?.lapses ?? 0 };
     const newBest = best == null ? prev?.best ?? null : Math.min(best, prev?.best ?? Infinity);
-    this.db.prepare(`INSERT INTO lessons (id, due_at, interval_days, ease, reps, lapses, last_result, best, completed_at)
-      VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET due_at = excluded.due_at, interval_days = excluded.interval_days,
+    this.db.prepare(`INSERT INTO lessons (username, id, due_at, interval_days, ease, reps, lapses, last_result, best, completed_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(username, id) DO UPDATE SET due_at = excluded.due_at, interval_days = excluded.interval_days,
       ease = excluded.ease, reps = excluded.reps, lapses = excluded.lapses, last_result = excluded.last_result,
       best = excluded.best, completed_at = COALESCE(excluded.completed_at, lessons.completed_at)`)
-      .run(id, s.dueAt, s.intervalDays, s.ease, s.reps, s.lapses, result, newBest,
+      .run(username, id, s.dueAt, s.intervalDays, s.ease, s.reps, s.lapses, result, newBest,
         result === 'pass' || result === 'solved' ? now : null);
-    return this.db.prepare('SELECT * FROM lessons WHERE id = ?').get(id);
+    return this.db.prepare('SELECT * FROM lessons WHERE username = ? AND id = ?').get(username, id);
   }
 
   all(sql, ...args) { return this.db.prepare(sql).all(...args); }

@@ -1,4 +1,4 @@
-import { api } from '../api.js';
+import { api, setPlayer } from '../api.js';
 import { h, mount } from '../dom.js';
 
 const DEPTHS = [
@@ -16,10 +16,13 @@ export async function render(main, { state }) {
     onsubmit: async (e) => {
       e.preventDefault();
       try {
-        await api('/import', { username: username.value, months: Number(months.value) });
+        const r = await api('/import', { username: username.value, months: Number(months.value) });
+        const switched = r.username !== state.username;
+        setPlayer(r.username);
         status.textContent = 'Importing…';
         status.className = 'small muted';
         window.dispatchEvent(new Event('gm:job-started'));
+        if (switched) window.dispatchEvent(new HashChangeEvent('hashchange')); // show the new player everywhere
       } catch (err) { status.textContent = err.message; status.className = 'small error'; }
     },
   },
@@ -58,11 +61,21 @@ export async function render(main, { state }) {
     state.job?.status === 'running' ? h('button.btn', { type: 'button', onclick: () => api('/job/cancel', {}) }, 'Stop job') : null),
   analyseStatus);
 
+  const choose = (name) => { setPlayer(name); location.hash = '#/'; };
+  const profiles = state.profiles ?? [];
+
   mount(main, h('div.stack',
     h('h1', 'Setup'),
+    profiles.length ? h('div.card.stack',
+      h('h2', 'Who\'s playing?'),
+      h('p.muted', state.username
+        ? `This device is set to ${state.username}. Each player has their own games, puzzles and progress; each phone or computer remembers its player.`
+        : 'Tap your name, or add yourself below with your Chess.com username. Each player has their own games, puzzles and progress.'),
+      h('div.profiles', profiles.map((p) => h(`button.btn${p.username === state.username ? '.primary' : ''}`,
+        { type: 'button', onclick: () => choose(p.username) }, `${p.username} · ${p.games} games`)))) : null,
     h('div.card.stack',
-      h('h2', '1. Import your games'),
-      h('p.muted', 'GM downloads your public games from Chess.com (nothing else leaves your computer), then has Stockfish analyse up to 50 of the newest blitz, rapid and daily games.'),
+      h('h2', state.username ? '1. Import new games' : '1. Add yourself'),
+      h('p.muted', 'GM downloads public games from Chess.com (nothing else leaves this computer), then has Stockfish analyse up to 50 of the newest blitz, rapid and daily games. A new username adds a new player.'),
       importForm, status),
     h('div.card.stack',
       h('h2', '2. Analyse them with Stockfish'),

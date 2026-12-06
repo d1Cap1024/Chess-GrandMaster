@@ -33,6 +33,9 @@ tailscale serve --https=5177 off # to stop publishing it
 ```
 
 On the phone, open the URL and use *Add to Home Screen* for an app-like icon.
+
+Several people can share one GM: each adds themselves in Setup with their Chess.com username and gets their own games,
+puzzles and progress. Each phone or computer remembers who it belongs to (tap the name in the header to switch).
 Anyone on your tailnet can open it; it is not on the public internet.
 
 ## What's in it
@@ -58,6 +61,7 @@ multi-line search confirms a clearly better move existed.
 | --- | --- | --- |
 | `PORT` | `5177` | |
 | `HOST` | `127.0.0.1` | |
+| `LAN_PORT` | off | Also serve GM to your local network (e.g. home Wi-Fi) on this port. There is no login: anyone on that network can use it. |
 | `GM_WORKERS` | cores − 2, max 8 | Stockfish processes used for analysis |
 | `GM_DB` | `data/gm.sqlite` | All your data lives in this one file |
 

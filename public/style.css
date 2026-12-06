@@ -265,3 +265,12 @@ details.card summary { cursor: pointer; }
   background: var(--accent); color: #fff; border: 0; border-radius: 999px;
   padding: 10px 18px; font: inherit; font-weight: 600; box-shadow: 0 4px 16px rgb(0 0 0 / .25); cursor: pointer;
 }
+
+/* current player, in the header */
+.who {
+  margin-left: auto; padding: 4px 10px; border-radius: 999px; background: var(--surface-2);
+  color: var(--text-2); font-size: .85rem; text-decoration: none;
+  max-width: 30vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.job:not([hidden]) ~ .who, .who:not([hidden]) ~ .settings { margin-left: 0; }
+.profiles { display: flex; flex-wrap: wrap; gap: 8px; }

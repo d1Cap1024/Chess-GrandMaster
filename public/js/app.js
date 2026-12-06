@@ -1,5 +1,5 @@
 // Hash router, global job indicator.
-import { api } from './api.js';
+import { api, currentPlayer, setPlayer } from './api.js';
 import { h, mount } from './dom.js';
 
 const VIEWS = {
@@ -32,7 +32,11 @@ async function router() {
     const state = await api('/state');
     checkVersion(state.version);
     showJob(state.job);
-    if (!state.username && !['setup', 'play', 'learn'].includes(name)) {
+    if (!state.username && currentPlayer()) setPlayer(null); // that player no longer exists here
+    const who = document.getElementById('who');
+    who.hidden = !state.username;
+    who.textContent = state.username ?? '';
+    if (!state.username && !['setup', 'play'].includes(name)) {
       location.hash = '#/setup';
       return;
     }

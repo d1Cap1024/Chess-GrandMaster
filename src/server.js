@@ -38,10 +38,15 @@ function startJob(kind, total, run) {
     .catch((e) => { job.status = 'error'; job.error = e.message; console.error(e); });
 }
 
-function username() {
-  const u = store.getSetting('username');
-  if (!u) throw httpError(400, 'Set your Chess.com username first');
-  return u;
+/** The player this request is for: each device picks one in Setup and sends it in X-GM-User. */
+function playerOf(req) {
+  const u = String(req.headers['x-gm-user'] ?? '').trim().toLowerCase();
+  return u && store.hasProfile(u) ? u : null;
+}
+
+function need(user) {
+  if (!user) throw httpError(400, 'Choose who is playing in Setup first');
+  return user;
 }
 
 function httpError(status, message) { return Object.assign(new Error(message), { status }); }
@@ -56,11 +61,11 @@ async function frontendVersion() {
   return String(Math.round(Math.max(0, ...times)));
 }
 
-route('GET', /^\/api\/state$/, async () => {
-  const u = store.getSetting('username');
+route('GET', /^\/api\/state$/, async (_, __, ___, u) => {
   return {
     version: await frontendVersion(),
     username: u,
+    profiles: store.profiles(),
     job,
     workers: WORKERS,
     counts: u ? store.puzzleCounts(u) : null,
@@ -76,7 +81,7 @@ route('POST', /^\/api\/import$/, async (_, body) => {
   const name = String(body.username ?? '').trim();
   if (!/^[A-Za-z0-9_-]{2,40}$/.test(name)) throw httpError(400, 'That does not look like a Chess.com username');
   const months = Math.max(1, Math.min(120, Number(body.months ?? 3)));
-  store.setSetting('username', name.toLowerCase());
+  store.addProfile(name.toLowerCase());
   startJob('import', months, async () => {
     job.message = `Fetching ${months} month(s) of games for ${name}…`;
     const games = await fetchRecentGames(name, {
@@ -92,11 +97,11 @@ route('POST', /^\/api\/import$/, async (_, body) => {
       await analyseRows(rows, DEFAULTS.nodes);
     }
   });
-  return { ok: true };
+  return { ok: true, username: name.toLowerCase() };
 });
 
-route('POST', /^\/api\/analyze$/, async (_, body) => {
-  const u = username();
+route('POST', /^\/api\/analyze$/, async (_, body, __, user) => {
+  const u = need(user);
   const limit = Math.max(1, Math.min(1000, Number(body.limit ?? 50)));
   const timeClasses = Array.isArray(body.timeClasses) && body.timeClasses.length ? body.timeClasses : null;
   const rows = body.gameId
@@ -123,24 +128,24 @@ async function analyseRows(rows, nodes) {
 
 route('POST', /^\/api\/job\/cancel$/, () => { cancelRequested = true; return { ok: true }; });
 
-route('GET', /^\/api\/insights$/, () => computeInsights(store, username()));
+route('GET', /^\/api\/insights$/, (_, __, ___, u) => computeInsights(store, need(u)));
 
-route('GET', /^\/api\/games$/, () => store.listGames(username()));
+route('GET', /^\/api\/games$/, (_, __, ___, u) => store.listGames(need(u)));
 
-route('GET', /^\/api\/games\/([^/]+)$/, (m) => {
+route('GET', /^\/api\/games\/([^/]+)$/, (m, _, __, u) => {
   const g = store.getGame(decodeURIComponent(m[1]));
-  if (!g) throw httpError(404, 'Game not found');
+  if (!g || g.game.username !== need(u)) throw httpError(404, 'Game not found');
   return g;
 });
 
-route('GET', /^\/api\/puzzles\/next$/, (_, __, query) => {
+route('GET', /^\/api\/puzzles\/next$/, (_, __, query, u) => {
   const filter = { phase: query.get('phase'), tag: query.get('tag'), opening: query.get('opening') };
-  return { puzzle: store.nextPuzzle(username(), { filter }), counts: store.puzzleCounts(username()) };
+  return { puzzle: store.nextPuzzle(need(u), { filter }), counts: store.puzzleCounts(u) };
 });
 
-route('GET', /^\/api\/puzzles\/(\d+)$/, (m) => {
+route('GET', /^\/api\/puzzles\/(\d+)$/, (m, _, __, u) => {
   const p = store.getPuzzle(Number(m[1]));
-  if (!p) throw httpError(404, 'Puzzle not found');
+  if (!p || p.owner !== need(u)) throw httpError(404, 'Puzzle not found');
   return p;
 });
 
@@ -175,9 +180,9 @@ async function judgeMove(p, uci) {
   return { correct, how: 'engine', winAfter: win, ...mine, matedIn, reply: describeReply(chess.fen(), r.lines[0]?.pv?.[0]) };
 }
 
-route('POST', /^\/api\/puzzles\/(\d+)\/attempt$/, async (m, body) => {
+route('POST', /^\/api\/puzzles\/(\d+)\/attempt$/, async (m, body, _, u) => {
   const p = store.getPuzzle(Number(m[1]));
-  if (!p) throw httpError(404, 'Puzzle not found');
+  if (!p || p.owner !== need(u)) throw httpError(404, 'Puzzle not found');
   const uci = String(body.uci ?? '');
   if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) throw httpError(400, 'Bad move');
   const verdict = await judgeMove(p, uci);
@@ -185,33 +190,34 @@ route('POST', /^\/api\/puzzles\/(\d+)\/attempt$/, async (m, body) => {
   if (body.retry) return verdict;
   const next = schedule(p, verdict.correct);
   store.recordAttempt(p.id, { correct: verdict.correct, ms: body.ms, moveUci: uci, schedule: next });
-  return { ...verdict, schedule: next, counts: store.puzzleCounts(username()) };
+  return { ...verdict, schedule: next, counts: store.puzzleCounts(u) };
 });
 
-route('GET', /^\/api\/lessons$/, () => store.lessonProgress());
+route('GET', /^\/api\/lessons$/, (_, __, ___, u) => store.lessonProgress(need(u)));
 
-route('POST', /^\/api\/lessons\/([\w-]+)$/, (m, body) => {
+route('POST', /^\/api\/lessons\/([\w-]+)$/, (m, body, _, user) => {
+  const u = need(user);
   const id = m[1];
   if (!ALL_LESSON_IDS.includes(id)) throw httpError(404, 'No such lesson');
   const result = String(body.result);
-  const prev = store.lessonProgress()[id] ?? {};
+  const prev = store.lessonProgress(u)[id] ?? {};
   const now = Date.now();
   if (result === 'learned') {
     // walked through once: drill it from memory in 10 minutes
-    return store.saveLesson(id, { result, schedule: { dueAt: now + 10 * 60_000, intervalDays: 0, ease: prev.ease ?? 2.5, reps: prev.reps ?? 0, lapses: prev.lapses ?? 0 } });
+    return store.saveLesson(u, id, { result, schedule: { dueAt: now + 10 * 60_000, intervalDays: 0, ease: prev.ease ?? 2.5, reps: prev.reps ?? 0, lapses: prev.lapses ?? 0 } });
   }
-  if (result === 'pass' || result === 'fail') return store.saveLesson(id, { result, schedule: schedule(prev, result === 'pass', now) });
+  if (result === 'pass' || result === 'fail') return store.saveLesson(u, id, { result, schedule: schedule(prev, result === 'pass', now) });
   if (result === 'solved' || result === 'failed') {
     const best = result === 'solved' && Number.isFinite(Number(body.moves)) ? Number(body.moves) : null;
-    return store.saveLesson(id, { result, best });
+    return store.saveLesson(u, id, { result, best });
   }
   throw httpError(400, 'Unknown result');
 });
 
-route('GET', /^\/api\/openings$/, (_, __, query) => {
+route('GET', /^\/api\/openings$/, (_, __, query, u) => {
   const color = query.get('color') === 'b' ? 'b' : 'w';
   const line = (query.get('line') ?? '').split(' ').filter(Boolean);
-  return openingNode(store, username(), color, line);
+  return openingNode(store, need(u), color, line);
 });
 
 // ---- static files ----
@@ -254,7 +260,7 @@ async function readBody(req) {
   catch { throw httpError(400, 'Invalid JSON'); }
 }
 
-const server = createServer(async (req, res) => {
+async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost');
   try {
     if (url.pathname.startsWith('/api/')) {
@@ -265,7 +271,7 @@ const server = createServer(async (req, res) => {
         throw httpError(415, 'Expected application/json');
       }
       const body = req.method === 'POST' ? await readBody(req) : {};
-      const data = await r.handler(url.pathname.match(r.pattern), body, url.searchParams);
+      const data = await r.handler(url.pathname.match(r.pattern), body, url.searchParams, playerOf(req));
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(data));
       return;
@@ -277,9 +283,14 @@ const server = createServer(async (req, res) => {
     res.writeHead(e.status ?? 500, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ error: e.message }));
   }
-});
+}
 
+const server = createServer(handle);
 server.listen(PORT, HOST, () => console.log(`GM running at http://${HOST}:${PORT}`));
+// Optional: also open GM to the local network (e.g. home Wi-Fi) on its own port. No login: anyone on
+// that network can use it.
+const LAN_PORT = Number(process.env.LAN_PORT ?? 0);
+if (LAN_PORT) createServer(handle).listen(LAN_PORT, '0.0.0.0', () => console.log(`GM open to the local network on port ${LAN_PORT}`));
 
 function shutdown() {
   pool?.close();
