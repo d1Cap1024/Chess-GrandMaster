@@ -83,7 +83,7 @@ export async function render(main, { state } = {}) {
         h('div.card.stack',
           h('div.row.form-row', h('label.field', 'Opponent', level), h('label.field', 'You play', colorSel), h('label.field', 'Your clock', clockSel)),
           h('div.row.form-row', h('label.field', 'Coach stops me before', coachSel)),
-          state?.rating ? h('p.small.muted', `Opponent preset to a little above your Chess.com rating (${state.rating}).`) : null,
+          state?.rating ? h('p.small.muted', `Opponent preset to a little above your rating (${state.rating}).`) : null,
           h('p.small.muted', 'Losing on time? Play with a clock here and aim to finish with time left. Your opening moves should take seconds, not minutes.'),
           h('div.row', h('button.btn.primary', { onclick: start }, 'New game'), h('button.btn', { onclick: hint }, 'Hint'))),
         h('div.card.stack', h('h3', 'Moves'), moveList)))));

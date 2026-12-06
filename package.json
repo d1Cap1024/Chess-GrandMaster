@@ -2,7 +2,7 @@
   "name": "gm",
   "version": "0.1.0",
   "private": true,
-  "description": "Get better at chess by training on your own Chess.com mistakes.",
+  "description": "A local chess trainer built on your own Chess.com and Lichess games.",
   "type": "module",
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.js",

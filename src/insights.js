@@ -1,4 +1,5 @@
 // Aggregate what the analysed games say about the player, and turn it into training advice.
+import { repertoireReport, moveLabel } from './repertoire.js';
 
 const TAG_ADVICE = {
   'allowed-capture': {
@@ -93,8 +94,11 @@ export function computeInsights(store, username) {
   const worstMoves = store.all(`SELECT m.game_id, m.ply, m.san, m.best_san, m.win_drop, m.phase, g.opening, g.end_time
     ${userMoves} AND m.classification = 'blunder' ORDER BY g.end_time DESC LIMIT 10`, username);
 
+  const repertoire = repertoireReport(store, username);
+
   return {
     games,
+    weekly: weekly(store, username),
     accuracy,
     rating,
     byPhase,
@@ -105,14 +109,51 @@ export function computeInsights(store, username) {
     worstMoves,
     endings,
     timeUse,
-    recommendations: recommend({ games, byPhase, byClock, tags, openings, endings, timeUse }),
+    recommendations: recommend({ games, byPhase, byClock, tags, openings, endings, timeUse, repertoire }),
   };
+}
+
+const WEEK = 7 * 86_400;
+
+/** This week against last week: games, results, losses on time, accuracy, puzzles and rating. */
+export function weekly(store, username, now = Math.floor(Date.now() / 1000)) {
+  const main = store.get(`SELECT time_class FROM games WHERE username = ? AND rated = 1
+    GROUP BY time_class ORDER BY COUNT(*) DESC LIMIT 1`, username)?.time_class;
+  const ratingAt = (t) => (main ? store.get(`SELECT user_elo FROM games WHERE username = ? AND rated = 1 AND time_class = ?
+    AND end_time < ? ORDER BY end_time DESC LIMIT 1`, username, main, t)?.user_elo ?? null : null);
+  const period = (from, to) => {
+    const g = store.get(`SELECT COUNT(*) AS games, COALESCE(SUM(result = 'win'), 0) AS wins,
+        COALESCE(SUM(result = 'loss'), 0) AS losses, COALESCE(SUM(result = 'loss' AND result_detail = 'timeout'), 0) AS timeouts,
+        AVG(user_accuracy) AS accuracy
+      FROM games WHERE username = ? AND end_time >= ? AND end_time < ?`, username, from, to);
+    const own = store.get(`SELECT COUNT(*) AS tried, COALESCE(SUM(a.correct), 0) AS solved
+      FROM attempts a JOIN puzzles p ON p.id = a.puzzle_id JOIN games g ON g.id = p.game_id
+      WHERE g.username = ? AND a.at >= ? AND a.at < ?`, username, from * 1000, to * 1000);
+    const pub = store.get(`SELECT COUNT(*) AS tried, COALESCE(SUM(correct), 0) AS solved FROM public_attempts
+      WHERE username = ? AND at >= ? AND at < ?`, username, from * 1000, to * 1000);
+    return { ...g, puzzlesTried: own.tried + pub.tried, puzzlesSolved: own.solved + pub.solved, rating: ratingAt(to) };
+  };
+  return { timeClass: main ?? null, thisWeek: period(now - WEEK, now), lastWeek: period(now - 2 * WEEK, now - WEEK) };
 }
 
 const rate = (r) => (r && r.moves ? (100 * r.errors) / r.moves : 0);
 
-export function recommend({ games, byPhase, byClock, tags, openings, endings = [], timeUse = [] }) {
+export function recommend({ games, byPhase, byClock, tags, openings, endings = [], timeUse = [], repertoire = [] }) {
   const recs = [];
+
+  // Leaving a line you've learned is cheap to fix: drill it again.
+  const slips = repertoire.filter((l) => l.learned && l.top && l.top.count >= 2).sort((a, b) => b.top.count - a.top.count);
+  if (slips.length) {
+    const l = slips[0];
+    recs.push({
+      kind: 'repertoire', key: l.id,
+      title: `You leave the ${l.title} line early`,
+      detail: `In ${l.top.count} games you played ${moveLabel(l.top.ply)} ${l.top.played} where your line has ${moveLabel(l.top.ply)} ${l.top.expected}.`,
+      advice: 'Drill the line again so the right move comes without thinking; it saves time on the clock too.',
+      link: { href: `#/learn/line/${l.id}`, label: 'Drill this line' },
+      weight: 12 + l.top.count,
+    });
+  }
 
   // Losing on time needs no engine analysis to spot, so check it first.
   const losses = endings.reduce((a, e) => a + e.n, 0);

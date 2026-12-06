@@ -31,7 +31,22 @@ CREATE TABLE IF NOT EXISTS puzzles (
   lapses INT DEFAULT 0, last_result TEXT, created_at INT,
   UNIQUE (game_id, ply)
 );
-CREATE TABLE IF NOT EXISTS profiles (username TEXT PRIMARY KEY, created_at INT);
+CREATE TABLE IF NOT EXISTS profiles (
+  username TEXT PRIMARY KEY, created_at INT, site TEXT DEFAULT 'chesscom', handle TEXT, pin_hash TEXT, last_sync_at INT
+);
+CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, created_at INT);
+CREATE TABLE IF NOT EXISTS public_puzzles (
+  id TEXT PRIMARY KEY, fen TEXT NOT NULL, moves TEXT NOT NULL, rating INT, themes TEXT, popularity INT, url TEXT
+);
+CREATE INDEX IF NOT EXISTS public_puzzles_rating ON public_puzzles (rating);
+CREATE TABLE IF NOT EXISTS public_progress (
+  username TEXT NOT NULL, puzzle_id TEXT NOT NULL, due_at INT, interval_days REAL DEFAULT 0, ease REAL DEFAULT 2.5,
+  reps INT DEFAULT 0, lapses INT DEFAULT 0, last_result TEXT, PRIMARY KEY (username, puzzle_id)
+);
+CREATE TABLE IF NOT EXISTS public_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, puzzle_id TEXT NOT NULL, at INT NOT NULL,
+  correct INT NOT NULL, ms INT
+);
 CREATE TABLE IF NOT EXISTS lessons (
   username TEXT NOT NULL, id TEXT NOT NULL, due_at INT, interval_days REAL DEFAULT 0, ease REAL DEFAULT 2.5,
   reps INT DEFAULT 0, lapses INT DEFAULT 0, last_result TEXT, best INT, completed_at INT,
@@ -71,10 +86,16 @@ function migrate(db) {
     }
     db.exec('DROP TABLE lessons_old; COMMIT');
   }
+  // profiles gained a site (Chess.com or Lichess), a PIN and a sync time
+  for (const [col, type] of [['site', "TEXT DEFAULT 'chesscom'"], ['handle', 'TEXT'], ['pin_hash', 'TEXT'], ['last_sync_at', 'INT']]) {
+    if (!db.prepare('SELECT 1 FROM pragma_table_info(\'profiles\') WHERE name = ?').get(col)) db.exec(`ALTER TABLE profiles ADD COLUMN ${col} ${type}`);
+  }
   // everyone with games, plus the old single player, has a profile
   const now = Date.now();
-  if (owner) db.prepare('INSERT OR IGNORE INTO profiles VALUES (?, ?)').run(owner, now);
-  db.prepare('INSERT OR IGNORE INTO profiles SELECT DISTINCT username, ? FROM games').run(now);
+  if (owner) db.prepare('INSERT OR IGNORE INTO profiles (username, created_at) VALUES (?, ?)').run(owner, now);
+  db.prepare('INSERT OR IGNORE INTO profiles (username, created_at) SELECT DISTINCT username, ? FROM games').run(now);
+  db.exec(`UPDATE profiles SET site = CASE WHEN username LIKE '%@lichess' THEN 'lichess' ELSE 'chesscom' END,
+    handle = REPLACE(username, '@lichess', '') WHERE handle IS NULL`);
 }
 
 const json = (v) => JSON.stringify(v);
@@ -254,12 +275,31 @@ export class Store {
     });
   }
 
+  /** Everyone who uses this GM (no secrets: `pin` only says whether one is set). */
   profiles() {
-    return this.db.prepare(`SELECT p.username, (SELECT COUNT(*) FROM games g WHERE g.username = p.username) AS games
-      FROM profiles p ORDER BY p.created_at, p.rowid`).all();
+    return this.db.prepare(`SELECT p.username, p.site, p.handle, p.pin_hash IS NOT NULL AS pin, p.last_sync_at,
+        (SELECT COUNT(*) FROM games g WHERE g.username = p.username) AS games
+      FROM profiles p ORDER BY p.created_at, p.rowid`).all().map((p) => ({ ...p, pin: !!p.pin }));
   }
-  hasProfile(username) { return !!this.db.prepare('SELECT 1 FROM profiles WHERE username = ?').get(username); }
-  addProfile(username) { this.db.prepare('INSERT OR IGNORE INTO profiles VALUES (?, ?)').run(username, Date.now()); }
+  profile(username) { return this.db.prepare('SELECT * FROM profiles WHERE username = ?').get(username) ?? null; }
+  hasProfile(username) { return !!this.profile(username); }
+  addProfile(username, { site = 'chesscom', handle = username } = {}) {
+    this.db.prepare('INSERT OR IGNORE INTO profiles (username, created_at, site, handle) VALUES (?, ?, ?, ?)')
+      .run(username, Date.now(), site, handle);
+  }
+  setPinHash(username, pinHash) {
+    this.tx(() => {
+      this.db.prepare('UPDATE profiles SET pin_hash = ? WHERE username = ?').run(pinHash, username);
+      this.db.prepare('DELETE FROM sessions WHERE username = ?').run(username); // sign out every device
+    });
+  }
+  addSession(username, tokenHash) {
+    this.db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(tokenHash, username, Date.now());
+  }
+  hasSession(username, tokenHash) {
+    return !!this.db.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND username = ?').get(tokenHash, username);
+  }
+  markSynced(username, at = Date.now()) { this.db.prepare('UPDATE profiles SET last_sync_at = ? WHERE username = ?').run(at, username); }
 
   lessonProgress(username) {
     return Object.fromEntries(this.db.prepare('SELECT * FROM lessons WHERE username = ?').all(username).map((r) => [r.id, r]));
@@ -277,6 +317,55 @@ export class Store {
       .run(username, id, s.dueAt, s.intervalDays, s.ease, s.reps, s.lapses, result, newBest,
         result === 'pass' || result === 'solved' ? now : null);
     return this.db.prepare('SELECT * FROM lessons WHERE username = ? AND id = ?').get(username, id);
+  }
+
+  // ---- Lichess puzzle set ----
+  replacePublicPuzzles(rows) {
+    const ins = this.db.prepare('INSERT INTO public_puzzles VALUES (?,?,?,?,?,?,?)');
+    this.tx(() => {
+      this.db.exec('DELETE FROM public_puzzles');
+      for (const r of rows) ins.run(r.id, r.fen, r.moves, r.rating, r.themes, r.popularity, r.url);
+    });
+  }
+  publicCount() { return this.db.prepare('SELECT COUNT(*) AS n FROM public_puzzles').get().n; }
+
+  getPublic(username, id) {
+    return this.db.prepare(`SELECT q.*, pr.reps, pr.ease, pr.interval_days, pr.lapses, pr.last_result
+      FROM public_puzzles q LEFT JOIN public_progress pr ON pr.puzzle_id = q.id AND pr.username = ?
+      WHERE q.id = ?`).get(username, id) ?? null;
+  }
+
+  /**
+   * Next Lichess puzzle: a due review first, else a new one near `rating`, preferring `themes`
+   * (whatever your own games say you need). Recently tried puzzles are held back.
+   */
+  nextPublic(username, { rating, themes = [], now = Date.now() } = {}) {
+    const recent = `SELECT puzzle_id FROM public_attempts WHERE username = ? ORDER BY id DESC LIMIT 6`;
+    const due = this.db.prepare(`SELECT q.id FROM public_progress pr JOIN public_puzzles q ON q.id = pr.puzzle_id
+      WHERE pr.username = ? AND pr.due_at <= ? AND q.id NOT IN (${recent}) ORDER BY pr.due_at LIMIT 1`).get(username, now, username);
+    if (due) return this.getPublic(username, due.id);
+    const fresh = (lo, hi, theme) => this.db.prepare(`SELECT q.id FROM public_puzzles q
+      WHERE q.rating BETWEEN ? AND ? ${theme ? 'AND (\' \' || q.themes || \' \') LIKE ?' : ''}
+        AND NOT EXISTS (SELECT 1 FROM public_progress pr WHERE pr.username = ? AND pr.puzzle_id = q.id)
+      ORDER BY random() LIMIT 1`).get(...[lo, hi, ...(theme ? [`% ${theme} %`] : []), username]);
+    const target = Math.max(500, Math.min(2800, rating ?? 1200));
+    for (const theme of [...themes, null]) {
+      const row = fresh(target - 200, target + 200, theme) ?? fresh(target - 500, target + 500, theme);
+      if (row) return this.getPublic(username, row.id);
+    }
+    return null;
+  }
+
+  recordPublicAttempt(username, id, { correct, ms, schedule, now = Date.now() }) {
+    this.tx(() => {
+      this.db.prepare('INSERT INTO public_attempts (username, puzzle_id, at, correct, ms) VALUES (?,?,?,?,?)')
+        .run(username, id, now, correct ? 1 : 0, ms ?? null);
+      this.db.prepare(`INSERT INTO public_progress (username, puzzle_id, due_at, interval_days, ease, reps, lapses, last_result)
+        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(username, puzzle_id) DO UPDATE SET due_at = excluded.due_at,
+        interval_days = excluded.interval_days, ease = excluded.ease, reps = excluded.reps, lapses = excluded.lapses,
+        last_result = excluded.last_result`)
+        .run(username, id, schedule.dueAt, schedule.intervalDays, schedule.ease, schedule.reps, schedule.lapses, correct ? 'pass' : 'fail');
+    });
   }
 
   all(sql, ...args) { return this.db.prepare(sql).all(...args); }

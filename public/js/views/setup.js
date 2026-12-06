@@ -1,4 +1,5 @@
-import { api, setPlayer } from '../api.js';
+// Setup: who's playing (with optional PINs), importing games, analysis, and the public puzzle set.
+import { api, setPlayer, setToken, playerLabel } from '../api.js';
 import { h, mount } from '../dom.js';
 
 const DEPTHS = [
@@ -6,27 +7,99 @@ const DEPTHS = [
   { label: 'Standard', nodes: 150000, note: 'recommended' },
   { label: 'Deep', nodes: 400000, note: 'slower, more precise' },
 ];
+const SITE_NAME = { chesscom: 'Chess.com', lichess: 'Lichess' };
+
+const rerender = () => window.dispatchEvent(new HashChangeEvent('hashchange'));
+
+function ago(ms) {
+  const mins = Math.round((Date.now() - ms) / 60000);
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.round(mins / 60);
+  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`;
+}
+
+/** "Who's playing?": pick a player; players with a PIN ask for it first. */
+function whoCard(state) {
+  const profiles = state.profiles ?? [];
+  if (!profiles.length) return null;
+  const pinBox = h('div.stack');
+  const choose = (p) => {
+    if (p.username === state.username) { location.hash = '#/'; return; }
+    if (!p.pin) { setPlayer(p.username); location.hash = '#/'; return; }
+    const input = h('input', { type: 'password', inputmode: 'numeric', autocomplete: 'off', placeholder: 'PIN', maxlength: 8, style: 'max-width:140px' });
+    const msg = h('p.small');
+    const unlock = async (e) => {
+      e.preventDefault();
+      try {
+        const { token } = await api('/profiles/unlock', { username: p.username, pin: input.value });
+        setToken(p.username, token);
+        setPlayer(p.username);
+        location.hash = '#/';
+      } catch (err) { msg.textContent = err.message; msg.className = 'small error'; input.select(); }
+    };
+    mount(pinBox, h('form.row', { onsubmit: unlock },
+      h('span', `PIN for ${playerLabel(p.username)}:`), input, h('button.btn.primary', { type: 'submit' }, 'Unlock')), msg);
+    input.focus();
+  };
+  return h('div.card.stack',
+    h('h2', 'Who\'s playing?'),
+    h('p.muted', state.username
+      ? `This device is set to ${playerLabel(state.username)}. Each player has their own games, puzzles and progress, and each phone or computer remembers its player.`
+      : 'Tap your name, or add yourself below. Each player has their own games, puzzles and progress.'),
+    h('div.profiles', profiles.map((p) => h(`button.btn${p.username === state.username ? '.primary' : ''}`,
+      { type: 'button', onclick: () => choose(p) }, `${p.pin ? '🔒 ' : ''}${playerLabel(p.username)} · ${p.games} games`))),
+    pinBox);
+}
+
+/** Set, change or remove the current player's PIN. */
+function pinCard(state) {
+  if (!state.username) return null;
+  const me = state.profiles.find((p) => p.username === state.username);
+  const input = h('input', { type: 'password', inputmode: 'numeric', autocomplete: 'new-password', placeholder: '4–8 digits', maxlength: 8, style: 'max-width:160px' });
+  const msg = h('p.small');
+  const save = async (pin) => {
+    try {
+      const r = await api('/profiles/pin', { pin });
+      setToken(state.username, r.token);
+      msg.textContent = pin ? 'PIN saved. Other devices will ask for it.' : 'PIN removed.';
+      msg.className = 'small muted';
+      setTimeout(rerender, 900);
+    } catch (err) { msg.textContent = err.message; msg.className = 'small error'; }
+  };
+  return h('div.card.stack',
+    h('h2', 'PIN'),
+    h('p.muted', me?.pin
+      ? 'Your profile is protected: other devices need the PIN before they can use it. Anyone on this network can still open GM itself.'
+      : 'Anyone who can open GM can use any profile. Add a PIN so only you can use yours.'),
+    h('form.row', { onsubmit: (e) => { e.preventDefault(); save(input.value); } },
+      input, h('button.btn.primary', { type: 'submit' }, me?.pin ? 'Change PIN' : 'Set PIN'),
+      me?.pin ? h('button.btn', { type: 'button', onclick: () => save(null) }, 'Remove PIN') : null),
+    msg);
+}
 
 export async function render(main, { state }) {
   const status = h('p.small');
-  const username = h('input', { value: state.username ?? '', placeholder: 'your Chess.com username', autocomplete: 'off', required: true });
+  const me = state.profiles?.find((p) => p.username === state.username);
+  const site = h('select', Object.entries(SITE_NAME).map(([v, label]) => h('option', { value: v, selected: v === (me?.site ?? 'chesscom') }, label)));
+  const username = h('input', { value: me?.handle ?? '', placeholder: 'username', autocomplete: 'off', required: true });
   const months = h('select', [1, 3, 6, 12, 24, 120].map((m) => h('option', { value: m, selected: m === 3 }, m === 120 ? 'All time' : `Last ${m} month${m > 1 ? 's' : ''}`)));
 
   const importForm = h('form.row.form-row', {
     onsubmit: async (e) => {
       e.preventDefault();
       try {
-        const r = await api('/import', { username: username.value, months: Number(months.value) });
+        const r = await api('/import', { site: site.value, username: username.value, months: Number(months.value) });
         const switched = r.username !== state.username;
         setPlayer(r.username);
         status.textContent = 'Importing…';
         status.className = 'small muted';
         window.dispatchEvent(new Event('gm:job-started'));
-        if (switched) window.dispatchEvent(new HashChangeEvent('hashchange')); // show the new player everywhere
+        if (switched) rerender(); // show the new player everywhere
       } catch (err) { status.textContent = err.message; status.className = 'small error'; }
     },
   },
-  h('label.field', 'Chess.com username', username),
+  h('label.field', 'Site', site),
+  h('label.field', 'Username', username),
   h('label.field', 'Games from', months),
   h('button.btn.primary', { type: 'submit', style: 'align-self:flex-end' }, 'Import games'));
 
@@ -34,7 +107,7 @@ export async function render(main, { state }) {
   const unanalysed = (g.total ?? 0) - (g.analyzed ?? 0);
   const limit = h('select', [10, 25, 50, 100, 250, 1000].map((n) => h('option', { value: n, selected: n === 25 }, n === 1000 ? 'All' : `${n} most recent`)));
   const depth = h('select', DEPTHS.map((d, i) => h('option', { value: d.nodes, selected: i === 1 }, `${d.label} — ${d.note}`)));
-  const classes = ['bullet', 'blitz', 'rapid', 'daily'].map((c) => {
+  const classes = ['bullet', 'blitz', 'rapid', 'classical', 'daily'].map((c) => {
     const box = h('input', { type: 'checkbox', value: c, checked: c !== 'bullet' });
     return { box, el: h('label.row', { style: 'gap:4px' }, box, c) };
   });
@@ -61,43 +134,57 @@ export async function render(main, { state }) {
     state.job?.status === 'running' ? h('button.btn', { type: 'button', onclick: () => api('/job/cancel', {}) }, 'Stop job') : null),
   analyseStatus);
 
-  const choose = (name) => { setPlayer(name); location.hash = '#/'; };
-  const profiles = state.profiles ?? [];
+  const pub = state.publicPuzzles ?? { total: 0 };
+  const pubStatus = h('p.small');
+  const syncLine = state.syncHours
+    ? `New games are fetched and analysed automatically every ${state.syncHours} hours${me?.last_sync_at ? ` (last time ${ago(me.last_sync_at)})` : ''}.`
+    : 'Automatic syncing is off (GM_SYNC_HOURS=0).';
 
   mount(main, h('div.stack',
     h('h1', 'Setup'),
-    profiles.length ? h('div.card.stack',
-      h('h2', 'Who\'s playing?'),
-      h('p.muted', state.username
-        ? `This device is set to ${state.username}. Each player has their own games, puzzles and progress; each phone or computer remembers its player.`
-        : 'Tap your name, or add yourself below with your Chess.com username. Each player has their own games, puzzles and progress.'),
-      h('div.profiles', profiles.map((p) => h(`button.btn${p.username === state.username ? '.primary' : ''}`,
-        { type: 'button', onclick: () => choose(p.username) }, `${p.username} · ${p.games} games`)))) : null,
+    state.locked ? h('div.card', h('p.error', `${playerLabel(state.locked)} is protected with a PIN. Tap the name below and enter it.`)) : null,
+    whoCard(state),
     h('div.card.stack',
-      h('h2', state.username ? '1. Import new games' : '1. Add yourself'),
-      h('p.muted', 'GM downloads public games from Chess.com (nothing else leaves this computer), then has Stockfish analyse up to 50 of the newest blitz, rapid and daily games. A new username adds a new player.'),
-      importForm, status),
+      h('h2', state.username ? '1. Import games' : '1. Add yourself'),
+      h('p.muted', 'GM downloads public games from Chess.com or Lichess (nothing else leaves this computer), then has Stockfish analyse up to 50 of the newest non-bullet games. A new username adds a new player.'),
+      importForm, status,
+      state.username ? h('p.small.muted', syncLine) : null),
     h('div.card.stack',
-      h('h2', '2. Analyse them with Stockfish'),
+      h('h2', '2. Analyse more with Stockfish'),
       h('p.muted', `${g.total ?? 0} games imported, ${g.analyzed ?? 0} analysed, ${unanalysed} waiting. Stockfish runs locally on ${state.workers} core(s); a blitz game takes about 10–30 seconds per core.`),
-      h('p.muted', 'Every mistake or blunder you made becomes a puzzle from that exact position, and the insights page finds the patterns.'),
+      h('p.muted', 'Every mistake or blunder becomes a puzzle from that exact position, and the insights page finds the patterns.'),
       analyseForm),
     h('div.card.stack',
-      h('h2', '3. Train every day'),
-      h('p.muted', 'Solve your puzzles in Train. Ones you miss come back in 10 minutes, then tomorrow; ones you solve come back at growing intervals until they stick. Re-import and analyse after each session of games.'),
-      h('a.btn', { href: '#/train' }, 'Go to training')),
+      h('h2', '3. Extra puzzles from Lichess'),
+      h('p.muted', pub.total
+        ? `${pub.total.toLocaleString()} Lichess puzzles are installed. When you have no puzzles of your own due, Train serves ones that match your weak spots and rating.`
+        : 'When you run out of puzzles from your own games, Train can serve puzzles from the free Lichess puzzle database, picked to match your weak spots and rating. This downloads about 300 MB once and keeps a selection of about 30,000.'),
+      h('div.row',
+        h('button.btn', { type: 'button', onclick: async () => {
+          try {
+            await api('/public-puzzles/install', {});
+            pubStatus.textContent = 'Downloading… this takes a few minutes.';
+            pubStatus.className = 'small muted';
+            window.dispatchEvent(new Event('gm:job-started'));
+          } catch (err) { pubStatus.textContent = err.message; pubStatus.className = 'small error'; }
+        } }, pub.total ? 'Update puzzle set' : 'Download puzzle set')),
+      pubStatus),
+    pinCard(state),
   ));
 
   // Live progress in the page itself (the header indicator is small on phones).
   const onJob = ({ detail: job }) => {
     if (job.status !== 'running') return;
-    const line = `${job.kind === 'import' ? 'Importing' : 'Analysing'}: ${job.done} of ${job.total} ${job.kind === 'import' ? 'month(s)' : 'game(s)'} done.`;
-    (job.kind === 'import' ? status : analyseStatus).textContent = line;
-    if (job.kind === 'analysis' && status.textContent.startsWith('Importing')) status.textContent = 'Imported. Now analysing them (see below).';
+    if (job.kind === 'puzzles') { pubStatus.textContent = job.message; return; }
+    const what = { import: 'Importing', sync: 'Syncing' }[job.kind];
+    if (what) status.textContent = `${what}: ${job.message}`;
+    else {
+      analyseStatus.textContent = `Analysing: ${job.done} of ${job.total} game(s) done.`;
+      if (status.textContent.startsWith('Importing')) status.textContent = 'Imported. Now analysing them (see below).';
+    }
   };
   // Re-run the router so this view re-renders with fresh counts (and its cleanup runs).
-  const onDone = () => window.dispatchEvent(new HashChangeEvent('hashchange'));
   window.addEventListener('gm:job', onJob);
-  window.addEventListener('gm:job-done', onDone);
-  return () => { window.removeEventListener('gm:job', onJob); window.removeEventListener('gm:job-done', onDone); };
+  window.addEventListener('gm:job-done', rerender);
+  return () => { window.removeEventListener('gm:job', onJob); window.removeEventListener('gm:job-done', rerender); };
 }

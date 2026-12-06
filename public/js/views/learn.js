@@ -28,7 +28,7 @@ const START_HERE = {
   advanced: 'Main-line theory where one tempo matters, and technical endgames you must be able to play perfectly in time trouble. Drill the lines until they\'re automatic.',
 };
 
-/** Pick the level: ?level= in the URL, then the last one chosen, then your Chess.com rating. */
+/** Pick the level: ?level= in the URL, then the last one chosen, then your rating. */
 function chooseLevel(ctx) {
   const ids = LEVELS.map((l) => l.id);
   const fromUrl = ctx.params.get('level');
@@ -45,8 +45,27 @@ function goalLabel(p) {
   return `Goal: make a queen · par ${p.par} moves`;
 }
 
+const moveLabel = (ply) => `${Math.floor(ply / 2) + 1}${ply % 2 ? '...' : '.'}`;
+
+/** Where your real games leave the lines you've learned. */
+function repertoireCard(report) {
+  const slips = report.filter((l) => l.learned && l.top).sort((a, b) => b.top.count - a.top.count);
+  const learned = report.filter((l) => l.learned && l.reached);
+  if (!slips.length && !learned.length) return null;
+  return h('div.card.stack',
+    h('h2', 'Your games vs your lines'),
+    slips.length
+      ? h('div.lesson-list', slips.slice(0, 4).map((l) => h('a.lesson', { href: `#/learn/line/${l.id}` },
+          h('div', h('strong', l.title), h('div.small.muted',
+            `In ${l.top.count} game${l.top.count > 1 ? 's' : ''} you played ${moveLabel(l.top.ply)} ${l.top.played}; your line has ${moveLabel(l.top.ply)} ${l.top.expected}.`)),
+          h('span.badge', { style: 'color:var(--accent)' }, 'drill again'))))
+      : h('p.muted', 'In your games you stick to the lines you\'ve learned. Nice.'),
+    learned.length ? h('p.small.muted', learned.map((l) => `${l.title}: reached in ${l.reached} game${l.reached > 1 ? 's' : ''}, followed to the end in ${l.completed}`).join(' · ')) : null);
+}
+
 async function index(main, ctx) {
-  const progress = await api('/lessons');
+  const [progress, report] = await Promise.all([api('/lessons'), api('/repertoire').catch(() => [])]);
+  const seen = Object.fromEntries(report.map((r) => [r.id, r]));
   const level = chooseLevel(ctx);
   const lines = OPENINGS.filter((o) => o.level === level);
   const positions = POSITIONS.filter((p) => p.level === level);
@@ -58,7 +77,7 @@ async function index(main, ctx) {
   mount(main, h('div.stack',
     h('h1', 'Learn'),
     h('div.chips', LEVELS.map((l) => h(`a.chip${l.id === level ? '.on' : ''}`, { href: `#/learn?level=${l.id}` }, `${l.label} · ${l.range}`))),
-    rating ? h('p.small.muted', { style: 'margin:0' }, `Your Chess.com rating is ${rating}, so ${LEVELS.find((l) => l.id === levelFor(rating)).label} is the suggested level. Pick any level you like.`) : null,
+    rating ? h('p.small.muted', { style: 'margin:0' }, `Your rating is ${rating}, so ${LEVELS.find((l) => l.id === levelFor(rating)).label} is the suggested level. Pick any level you like.`) : null,
     h('div.card.stack',
       h('h2', 'Start here'),
       h('p', START_HERE[level]),
@@ -66,13 +85,16 @@ async function index(main, ctx) {
         dueLines.length ? h('a.btn.primary', { href: `#/learn/line/${dueLines[0].id}` }, `Review due line (${dueLines.length})`) : null,
         nextNew ? h(`a.btn${dueLines.length ? '' : '.primary'}`, { href: `#/learn/line/${nextNew.id}` }, `Learn next: ${nextNew.title}`) : null)),
 
+    repertoireCard(report),
+
     level === 'beginner' ? h('details.card', h('summary', h('strong', 'Opening principles')),
       h('div.stack', { style: 'margin-top:12px' }, PRINCIPLES.map(([t, d]) => h('div', h('strong', t), h('p.small.muted', d))))) : null,
 
     groups.map((g) => h('div.card.stack',
       h('h2', g === 'White' ? 'Your openings as White' : `As Black — ${g.replace('Black vs ', 'against ')}`),
       h('div.lesson-list', lines.filter((o) => o.group === g).map((o) => h('a.lesson', { href: `#/learn/line/${o.id}` },
-        h('div', h('div', h('strong', o.title)), h('div.small.muted', o.intro)),
+        h('div', h('div', h('strong', o.title)), h('div.small.muted', o.intro),
+          seen[o.id]?.reached ? h('div.small', { style: 'color:var(--accent)' }, `In ${seen[o.id].reached} of your games`) : null),
         lineStatus(progress[o.id])))))),
 
     h('div.card.stack',

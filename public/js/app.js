@@ -1,5 +1,5 @@
 // Hash router, global job indicator.
-import { api, currentPlayer, setPlayer } from './api.js';
+import { api, currentPlayer, setPlayer, playerLabel } from './api.js';
 import { h, mount } from './dom.js';
 
 const VIEWS = {
@@ -32,10 +32,10 @@ async function router() {
     const state = await api('/state');
     checkVersion(state.version);
     showJob(state.job);
-    if (!state.username && currentPlayer()) setPlayer(null); // that player no longer exists here
+    if (!state.username && !state.locked && currentPlayer()) setPlayer(null); // that player no longer exists here
     const who = document.getElementById('who');
     who.hidden = !state.username;
-    who.textContent = state.username ?? '';
+    who.textContent = playerLabel(state.username);
     if (!state.username && !['setup', 'play'].includes(name)) {
       location.hash = '#/setup';
       return;
@@ -64,7 +64,7 @@ function showJob(job) {
   jobEl.hidden = false;
   mount(jobEl,
     running ? h('progress', { max: job.total || 1, value: job.done }) : null,
-    h('span', running ? `${job.kind === 'import' ? 'Importing' : 'Analysing'} ${job.done}/${job.total}` : job.status === 'error' ? `Error: ${job.error}` : job.message),
+    h('span', running ? (job.kind === 'puzzles' ? `Puzzles ${job.done}%` : `${{ import: 'Importing', sync: 'Syncing' }[job.kind] ?? 'Analysing'} ${job.done}/${job.total}`) : job.status === 'error' ? `Error: ${job.error}` : job.message),
   );
   window.dispatchEvent(new CustomEvent('gm:job', { detail: job }));
   if (finishedNow) window.dispatchEvent(new CustomEvent('gm:job-done', { detail: job }));

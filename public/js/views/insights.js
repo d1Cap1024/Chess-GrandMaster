@@ -23,6 +23,30 @@ function tile(label, value, sub) {
   return h('div.card.tile', h('div.label', label), h('div.value', value), sub ? h('div.sub', sub) : null);
 }
 
+/** This week vs last week. */
+function weeklyCard(w) {
+  if (!w) return null;
+  const t = w.thisWeek;
+  const l = w.lastWeek;
+  const change = (now, before, fmt = (x) => x, unit = '') => {
+    if (now == null || before == null) return null;
+    const d = now - before;
+    return d === 0 ? 'same as last week' : `${d > 0 ? '▲' : '▼'} ${fmt(Math.abs(d))}${unit} vs last week`;
+  };
+  const winRate = (p) => (p.games ? (100 * p.wins) / p.games : null);
+  const timeShare = (p) => (p.losses ? (100 * p.timeouts) / p.losses : null);
+  return h('div.card.stack',
+    h('h2', 'This week'),
+    t.games || t.puzzlesTried ? h('div.grid.cols-3',
+      tile('Games', t.games, change(t.games, l.games)),
+      tile('Win rate', pct(winRate(t)), change(winRate(t), winRate(l), (x) => x.toFixed(0), ' pts')),
+      tile('Losses on time', t.losses ? `${t.timeouts} of ${t.losses}` : '—', change(timeShare(t), timeShare(l), (x) => x.toFixed(0), ' pts')),
+      tile('Accuracy', pct(t.accuracy, 1), change(t.accuracy, l.accuracy, (x) => x.toFixed(1), ' pts')),
+      tile('Puzzles solved', t.puzzlesTried ? `${t.puzzlesSolved} of ${t.puzzlesTried}` : '—', change(t.puzzlesSolved, l.puzzlesSolved)),
+      tile(`Rating${w.timeClass ? ` (${w.timeClass})` : ''}`, t.rating ?? '—', change(t.rating, l.rating)))
+      : h('p.muted', 'No games or puzzles yet this week. Play a few games and solve some puzzles, and your progress shows up here.'));
+}
+
 function trainLink(train, link) {
   if (link) return h('a.btn', { href: link.href }, link.label);
   if (!train) return null;
@@ -58,6 +82,7 @@ export async function render(main) {
   if (!d.games.analyzed) {
     mount(main, h('div.stack',
       h('h1', 'Insights'),
+      weeklyCard(d.weekly),
       d.recommendations.map((r) => h('div.card.rec.stack', h('h3', r.title), h('p.muted.small', r.detail), h('p', r.advice), trainLink(r.train, r.link))),
       d.endings.length ? h('div.card.stack', h('h2', 'How you lose'),
         barRows(d.endings.map((e) => ({ label: ENDING_LABEL[e.key] ?? e.key, value: e.n, display: e.n })))) : null,
@@ -88,6 +113,8 @@ export async function render(main) {
       h('div.card.tile', h('div.label', 'Puzzles'), h('div.value', `${(c.due ?? 0) + (c.fresh ?? 0)}`),
         h('div.sub', `ready to train · ${c.mastered ?? 0} mastered`),
         h('a.btn.primary', { href: '#/train', style: 'margin-top:8px' }, 'Train now'))),
+
+    weeklyCard(d.weekly),
 
     d.recommendations.length ? h('div.stack',
       h('h2', 'What to work on'),

@@ -84,6 +84,8 @@ main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 60px; }
 .grid { display: grid; gap: 16px; }
 .grid.cols-2 { grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); }
 .grid.cols-4 { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.grid.cols-3 { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.grid.cols-3 .tile { box-shadow: none; background: var(--surface-2); }
 
 .btn {
   display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border);
@@ -248,7 +250,7 @@ details.card summary { cursor: pointer; }
   .moves button, .line button { padding: 6px 8px; }
   .row.form-row > * { flex: 1 1 140px; }
 
-  .grid.cols-4 { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .grid.cols-4, .grid.cols-3 { grid-template-columns: repeat(2, 1fr); gap: 10px; }
   .tile .value { font-size: 1.45rem; }
   .chart text { font-size: 20px; } /* viewBox units: ~11px on a phone */
   .bar-row { grid-template-columns: 7.5em 1fr 3em; gap: 8px; }
@@ -274,3 +276,14 @@ details.card summary { cursor: pointer; }
 }
 .job:not([hidden]) ~ .who, .who:not([hidden]) ~ .settings { margin-left: 0; }
 .profiles { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* phones: keep the header to one row (logo, job, player, setup) */
+@media (max-width: 640px) {
+  .top { gap: 10px; flex-wrap: nowrap; padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); }
+  .brand { flex: none; }
+  .job:not([hidden]) { flex: 1 1 auto; min-width: 0; justify-content: flex-end; gap: 6px; }
+  .job span { max-width: none; min-width: 0; }
+  .job progress { width: 48px; flex: none; }
+  .who { flex: 0 1 auto; min-width: 0; max-width: 34vw; }
+  .settings { flex: none; }
+}

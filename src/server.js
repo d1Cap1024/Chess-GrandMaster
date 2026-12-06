@@ -1,5 +1,6 @@
 // Local web server: JSON API + static frontend. Run with `npm start`.
 import { createServer } from 'node:http';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { extname, join, normalize, resolve, sep } from 'node:path';
@@ -7,13 +8,16 @@ import { fileURLToPath } from 'node:url';
 import { Chess } from 'chess.js';
 import { openDb } from './db.js';
 import { fetchRecentGames } from './chesscom.js';
+import { fetchLichessGames, lichessKey } from './lichess.js';
 import { analyseGame, DEFAULTS } from './analysis.js';
 import { Engine, EnginePool } from './engine.js';
 import { schedule } from './srs.js';
 import { computeInsights } from './insights.js';
+import { repertoireReport } from './repertoire.js';
 import { openingNode } from './openings.js';
 import { scoreToCp, moverWin } from './evaluate.js';
 import { ALL_LESSON_IDS } from '../public/js/curriculum.js';
+import { downloadPuzzleSample, toTrainPuzzle, TAG_THEMES } from './publicPuzzles.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const PORT = Number(process.env.PORT ?? 5177);
@@ -27,7 +31,8 @@ let checker = null; // dedicated engine for interactive puzzle checks
 /** The one background job (import or analysis) and its progress. */
 let job = { kind: null, status: 'idle', done: 0, total: 0, message: '', error: null };
 let cancelRequested = false;
-const DEFAULT_CLASSES = ['blitz', 'rapid', 'daily']; // bullet is too fast to learn much from
+const DEFAULT_CLASSES = ['blitz', 'rapid', 'classical', 'daily']; // bullet is too fast to learn much from
+const SYNC_HOURS = Number(process.env.GM_SYNC_HOURS ?? 6); // 0 turns automatic syncing off
 
 function startJob(kind, total, run) {
   if (job.status === 'running') throw httpError(409, `A ${job.kind} job is already running`);
@@ -38,15 +43,50 @@ function startJob(kind, total, run) {
     .catch((e) => { job.status = 'error'; job.error = e.message; console.error(e); });
 }
 
-/** The player this request is for: each device picks one in Setup and sends it in X-GM-User. */
-function playerOf(req) {
+// ---- players and PINs ----
+const sha256 = (s) => createHash('sha256').update(s).digest('hex');
+
+function hashPin(pin) {
+  const salt = randomBytes(16).toString('hex');
+  return `${salt}:${scryptSync(pin, salt, 32).toString('hex')}`;
+}
+function pinMatches(pin, stored) {
+  const [salt, hash] = stored.split(':');
+  return timingSafeEqual(scryptSync(pin, salt, 32), Buffer.from(hash, 'hex'));
+}
+
+/** The player a request names in X-GM-User, and whether it may act as them (PIN-protected players need a token). */
+function identify(req) {
   const u = String(req.headers['x-gm-user'] ?? '').trim().toLowerCase();
-  return u && store.hasProfile(u) ? u : null;
+  const p = u ? store.profile(u) : null;
+  if (!p) return { user: null, locked: false };
+  if (!p.pin_hash) return { user: u, locked: false };
+  const token = String(req.headers['x-gm-token'] ?? '');
+  return token && store.hasSession(u, sha256(token)) ? { user: u, locked: false } : { user: null, locked: u };
+}
+const playerOf = (req) => identify(req).user;
+
+// Five wrong PINs lock that player for ten minutes.
+const failures = new Map();
+function checkLockout(u) {
+  const f = failures.get(u);
+  if (f && f.count >= 5 && Date.now() - f.at < 10 * 60_000) throw httpError(429, 'Too many wrong PINs. Try again in 10 minutes.');
+}
+function noteFailure(u) {
+  const f = failures.get(u);
+  failures.set(u, { count: f && Date.now() - f.at < 10 * 60_000 ? f.count + 1 : 1, at: Date.now() });
 }
 
 function need(user) {
   if (!user) throw httpError(400, 'Choose who is playing in Setup first');
   return user;
+}
+
+/** Current rating in the time control the player uses most (suggests levels and puzzle difficulty). */
+function currentRating(u) {
+  return store.get(`SELECT user_elo FROM games WHERE username = ? AND rated = 1 AND time_class = (
+      SELECT time_class FROM games WHERE username = ? AND rated = 1 GROUP BY time_class ORDER BY COUNT(*) DESC LIMIT 1)
+    ORDER BY end_time DESC LIMIT 1`, u, u)?.user_elo ?? null;
 }
 
 function httpError(status, message) { return Object.assign(new Error(message), { status }); }
@@ -61,8 +101,10 @@ async function frontendVersion() {
   return String(Math.round(Math.max(0, ...times)));
 }
 
-route('GET', /^\/api\/state$/, async (_, __, ___, u) => {
+route('GET', /^\/api\/state$/, async (_, __, ___, u, req) => {
   return {
+    locked: identify(req).locked || null,
+    syncHours: SYNC_HOURS,
     version: await frontendVersion(),
     username: u,
     profiles: store.profiles(),
@@ -70,34 +112,78 @@ route('GET', /^\/api\/state$/, async (_, __, ___, u) => {
     workers: WORKERS,
     counts: u ? store.puzzleCounts(u) : null,
     games: u ? store.get(`SELECT COUNT(*) AS total, SUM(analyzed_at IS NOT NULL) AS analyzed FROM games WHERE username = ?`, u) : null,
-    // current rating in the time control you play most (used to suggest a level)
-    rating: u ? store.get(`SELECT user_elo FROM games WHERE username = ? AND rated = 1 AND time_class = (
-        SELECT time_class FROM games WHERE username = ? AND rated = 1 GROUP BY time_class ORDER BY COUNT(*) DESC LIMIT 1)
-      ORDER BY end_time DESC LIMIT 1`, u, u)?.user_elo ?? null : null,
+    rating: u ? currentRating(u) : null,
+    publicPuzzles: { total: store.publicCount() },
   };
 });
 
-route('POST', /^\/api\/import$/, async (_, body) => {
+/** Fetch a player's recent games from their site, then analyse the new ones. Runs inside the current job. */
+async function importAndAnalyse(key, { months, analyse = true }) {
+  const p = store.profile(key);
+  const label = p.site === 'lichess' ? `${p.handle} (Lichess)` : p.handle;
+  store.markSynced(key);
+  job.message = `Fetching ${months} month(s) of games for ${label}…`;
+  const games = p.site === 'lichess'
+    ? await fetchLichessGames(p.handle, { months, onGame: (n) => { job.done = n; job.total = n; } })
+    : await fetchRecentGames(p.handle, { months, onMonth: (done, total) => { job.done = done; job.total = total; } });
+  const added = store.insertGames(games);
+  job.message = `Imported ${added} new game(s) for ${label} (${games.length} found).`;
+  // Go straight on to analysing them, so one tap gets you puzzles and insights.
+  const rows = analyse ? store.unanalyzedGames(key, { limit: 50, timeClasses: DEFAULT_CLASSES }) : [];
+  if (rows.length && !cancelRequested) {
+    Object.assign(job, { kind: 'analysis', done: 0, total: rows.length });
+    await analyseRows(rows, DEFAULTS.nodes);
+  }
+}
+
+route('POST', /^\/api\/import$/, async (_, body, __, user) => {
+  const site = body.site === 'lichess' ? 'lichess' : 'chesscom';
   const name = String(body.username ?? '').trim();
-  if (!/^[A-Za-z0-9_-]{2,40}$/.test(name)) throw httpError(400, 'That does not look like a Chess.com username');
+  if (!/^[A-Za-z0-9_-]{2,40}$/.test(name)) throw httpError(400, `That does not look like a ${site === 'lichess' ? 'Lichess' : 'Chess.com'} username`);
+  const key = site === 'lichess' ? lichessKey(name) : name.toLowerCase();
+  const existing = store.profile(key);
+  if (existing?.pin_hash && user !== key) throw httpError(403, `${key} is protected with a PIN. Choose them in "Who's playing?" first.`);
   const months = Math.max(1, Math.min(120, Number(body.months ?? 3)));
-  store.addProfile(name.toLowerCase());
-  startJob('import', months, async () => {
-    job.message = `Fetching ${months} month(s) of games for ${name}…`;
-    const games = await fetchRecentGames(name, {
-      months,
-      onMonth: (done, total) => { job.done = done; job.total = total; },
-    });
-    const added = store.insertGames(games);
-    job.message = `Imported ${added} new game(s) (${games.length} found).`;
-    // Go straight on to analysing them, so one tap gets you puzzles and insights.
-    const rows = body.analyse === false ? [] : store.unanalyzedGames(name.toLowerCase(), { limit: 50, timeClasses: DEFAULT_CLASSES });
-    if (rows.length && !cancelRequested) {
-      Object.assign(job, { kind: 'analysis', done: 0, total: rows.length });
-      await analyseRows(rows, DEFAULTS.nodes);
-    }
-  });
-  return { ok: true, username: name.toLowerCase() };
+  store.addProfile(key, { site, handle: name });
+  startJob('import', months, () => importAndAnalyse(key, { months, analyse: body.analyse !== false }));
+  return { ok: true, username: key };
+});
+
+// ---- automatic sync: every few hours, fetch and analyse each player's new games ----
+function syncDue() {
+  if (!SYNC_HOURS || job.status === 'running') return;
+  const cutoff = Date.now() - SYNC_HOURS * 3_600_000;
+  const next = store.profiles().find((p) => (p.last_sync_at ?? 0) < cutoff);
+  if (!next) return;
+  // two months, so a sync just after the 1st still sees the end of last month
+  try { startJob('sync', 2, () => importAndAnalyse(next.username, { months: 2 })); } catch { /* a job started meanwhile */ }
+}
+if (SYNC_HOURS) {
+  setTimeout(syncDue, 60_000).unref();
+  setInterval(syncDue, 10 * 60_000).unref();
+}
+
+route('POST', /^\/api\/profiles\/unlock$/, (_, body) => {
+  const u = String(body.username ?? '').toLowerCase();
+  const p = store.profile(u);
+  if (!p?.pin_hash) throw httpError(404, 'No PIN is set for that player');
+  checkLockout(u);
+  if (!pinMatches(String(body.pin ?? ''), p.pin_hash)) { noteFailure(u); throw httpError(403, 'Wrong PIN'); }
+  failures.delete(u);
+  const token = randomBytes(24).toString('hex');
+  store.addSession(u, sha256(token));
+  return { token };
+});
+
+route('POST', /^\/api\/profiles\/pin$/, (_, body, __, user) => {
+  const u = need(user);
+  if (body.pin == null || body.pin === '') { store.setPinHash(u, null); return { ok: true, token: null }; }
+  const pin = String(body.pin);
+  if (!/^\d{4,8}$/.test(pin)) throw httpError(400, 'Use 4 to 8 digits');
+  store.setPinHash(u, hashPin(pin));
+  const token = randomBytes(24).toString('hex'); // keep this device signed in
+  store.addSession(u, sha256(token));
+  return { ok: true, token };
 });
 
 route('POST', /^\/api\/analyze$/, async (_, body, __, user) => {
@@ -140,7 +226,71 @@ route('GET', /^\/api\/games\/([^/]+)$/, (m, _, __, u) => {
 
 route('GET', /^\/api\/puzzles\/next$/, (_, __, query, u) => {
   const filter = { phase: query.get('phase'), tag: query.get('tag'), opening: query.get('opening') };
-  return { puzzle: store.nextPuzzle(need(u), { filter }), counts: store.puzzleCounts(u) };
+  const own = store.nextPuzzle(need(u), { filter });
+  const counts = store.puzzleCounts(u);
+  if (own || filter.phase || filter.opening) return { puzzle: own, counts };
+  // Nothing of your own due: a Lichess puzzle that trains your most common mistakes.
+  const tags = filter.tag ? [filter.tag] : store.all(`SELECT t.value AS tag, COUNT(*) AS n
+    FROM puzzles p JOIN games g ON g.id = p.game_id, json_each(p.tags) t WHERE g.username = ?
+    GROUP BY t.value ORDER BY n DESC LIMIT 3`, u).map((r) => r.tag);
+  const themes = [...new Set(tags.flatMap((t) => TAG_THEMES[t] ?? []))];
+  // a little above your rating; Lichess puzzle ratings run higher than game ratings at the bottom
+  const rating = (currentRating(u) ?? 1000) + 300;
+  const row = store.publicCount() ? store.nextPublic(u, { rating, themes }) : null;
+  return { puzzle: row ? toTrainPuzzle(row) : null, counts, publicInstalled: store.publicCount() > 0 };
+});
+
+route('POST', /^\/api\/public\/([\w-]+)\/attempt$/, async (m, body, _, user) => {
+  const u = need(user);
+  const row = store.getPublic(u, m[1].replace(/^L-/, ''));
+  if (!row) throw httpError(404, 'Puzzle not found');
+  const p = toTrainPuzzle(row);
+  let verdict;
+  if (body.giveUp) verdict = { correct: false, how: 'gave-up' };
+  else {
+    const uci = String(body.uci ?? '');
+    if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) throw httpError(400, 'Bad move');
+    verdict = await judgePublic(p, uci);
+  }
+  if (body.retry) return verdict;
+  const next = schedule(row, verdict.correct);
+  store.recordPublicAttempt(u, row.id, { correct: verdict.correct, ms: body.ms, schedule: next });
+  return { ...verdict, schedule: next };
+});
+
+/** Lichess puzzles accept only their move (or any mate in one). Wrong moves still get the engine's view. */
+async function judgePublic(p, uci) {
+  if (p.solutions.includes(uci)) return { correct: true, how: 'solution' };
+  const chess = new Chess(p.fen);
+  let move;
+  try { move = chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] }); }
+  catch { throw httpError(400, 'Illegal move'); }
+  if (chess.isCheckmate()) return { correct: true, how: 'mate' };
+  checker ??= await new Engine().init();
+  const r = await checker.analyse(chess.fen(), { nodes: 300_000 });
+  const score = r.lines[0]?.score ?? { cp: 0 };
+  const win = moverWin(scoreToCp(score), p.color);
+  const matedIn = score.mate != null && win < 50 ? Math.abs(score.mate) : null;
+  return { correct: false, how: 'engine', winAfter: win, san: move.san, captured: move.captured ?? null, matedIn,
+    reply: describeReply(chess.fen(), r.lines[0]?.pv?.[0]) };
+}
+
+route('POST', /^\/api\/public-puzzles\/install$/, () => {
+  startJob('puzzles', 100, async () => {
+    job.message = 'Downloading the Lichess puzzle database…';
+    const rows = await downloadPuzzleSample({
+      onProgress: (bytes, total) => {
+        job.done = total ? Math.round((100 * bytes) / total) : 0;
+        job.message = `Downloading Lichess puzzles: ${Math.round(bytes / 1e6)}${total ? ` of ${Math.round(total / 1e6)}` : ''} MB`;
+      },
+      shouldStop: () => cancelRequested,
+    });
+    if (cancelRequested) return;
+    store.replacePublicPuzzles(rows);
+    job.done = 100;
+    job.message = `Installed ${rows.length.toLocaleString()} Lichess puzzles.`;
+  });
+  return { ok: true };
 });
 
 route('GET', /^\/api\/puzzles\/(\d+)$/, (m, _, __, u) => {
@@ -194,6 +344,8 @@ route('POST', /^\/api\/puzzles\/(\d+)\/attempt$/, async (m, body, _, u) => {
 });
 
 route('GET', /^\/api\/lessons$/, (_, __, ___, u) => store.lessonProgress(need(u)));
+
+route('GET', /^\/api\/repertoire$/, (_, __, ___, u) => repertoireReport(store, need(u)));
 
 route('POST', /^\/api\/lessons\/([\w-]+)$/, (m, body, _, user) => {
   const u = need(user);
@@ -271,7 +423,7 @@ async function handle(req, res) {
         throw httpError(415, 'Expected application/json');
       }
       const body = req.method === 'POST' ? await readBody(req) : {};
-      const data = await r.handler(url.pathname.match(r.pattern), body, url.searchParams, playerOf(req));
+      const data = await r.handler(url.pathname.match(r.pattern), body, url.searchParams, playerOf(req), req);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(data));
       return;

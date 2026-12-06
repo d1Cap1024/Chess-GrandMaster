@@ -17,7 +17,7 @@ export const LEVELS = [
   { id: 'advanced', label: 'Advanced', range: '1800+', max: Infinity },
 ];
 
-/** The level that fits a Chess.com rating (beginner when unknown). */
+/** The level that fits a rating (beginner when unknown). */
 export const levelFor = (rating) => (LEVELS.find((l) => (rating ?? 0) < l.max) ?? LEVELS[0]).id;
 
 /**

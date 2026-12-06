@@ -44,7 +44,7 @@ export async function render(main, { rest, params }) {
     h('div.row.small.muted',
       h(`span.badge.${game.result}`, `${game.result} · ${game.result_detail}`),
       h('span', `${fmtDate(game.end_time)} · ${game.time_class} ${game.time_control} · ${game.opening}`),
-      game.url ? h('a', { href: game.url, target: '_blank', rel: 'noopener' }, 'Chess.com ↗') : null),
+      game.url ? h('a', { href: game.url, target: '_blank', rel: 'noopener' }, game.url.includes('lichess') ? 'Lichess ↗' : 'Chess.com ↗') : null),
     analysed ? h('div.row.small',
       h('span', `Your accuracy ${pct(game.user_accuracy, 1)}`), h('span.muted', `· opponent ${pct(game.opp_accuracy, 1)}`)) : null);
 
