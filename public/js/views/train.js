@@ -5,6 +5,7 @@ import { api } from '../api.js';
 import { h, mount, moveNumber, colorName, pct, SYMBOL, TAG_LABEL, CLOCK_LABEL } from '../dom.js';
 import { createBoard, linePlayer, arrow, Chess } from '../board.js';
 import { consequence, clue } from '../explain.js';
+import { threatQuestion, whyItWorks } from '../why.js';
 
 const PHASES = ['opening', 'middlegame', 'endgame'];
 const TIMES = [15, 30, 60];
@@ -26,6 +27,23 @@ const CLEARS = {
 const MOVES_TO_GO = 20; // a rule of thumb for how many moves your remaining time must last
 const fmtClock = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
 const themeLabel = (t) => THEMES[t] ?? t.replace(/([A-Z])/g, ' $1').toLowerCase();
+
+/** "Think first": ask what the opponent threatens before you move. On by default below 1800. */
+function thinkFirst(rating) {
+  try { const v = localStorage.getItem('gm.thinkFirst'); if (v != null) return v === '1'; } catch { /* storage blocked */ }
+  return (rating ?? 0) < 1800;
+}
+function setThinkFirst(on) { try { localStorage.setItem('gm.thinkFirst', on ? '1' : '0'); } catch { /* storage blocked */ } }
+
+/** SAN for a line of UCI moves from `fen`. */
+function sanLine(fen, ucis) {
+  const c = new Chess(fen);
+  const out = [];
+  for (const u of ucis) {
+    try { out.push(c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }).san); } catch { break; }
+  }
+  return out;
+}
 const session = { solved: 0, tried: 0 };
 
 function when(ms) {
@@ -50,8 +68,13 @@ function chip(params, key, value, label) {
   return h(`a.chip${on ? '.on' : ''}`, { href: `#/train${p.size ? '?' + p : ''}` }, label);
 }
 
-function filterChips(params) {
+function filterChips(params, think) {
+  const toggle = think == null ? null : h(`button.chip${think ? '.on' : ''}`, {
+    type: 'button', title: 'Before each puzzle, say what your opponent is threatening',
+    onclick: () => { setThinkFirst(!think); window.dispatchEvent(new HashChangeEvent('hashchange')); },
+  }, '🧠 Think first');
   const chips = [
+    toggle,
     ...TIMES.map((t) => chip(params, 'timed', String(t), `⏱ ${t}s`)),
     chip(params, 'drill', 'clock', '⏰ Time-trouble drill'),
     ...PHASES.map((ph) => chip(params, 'phase', ph, ph[0].toUpperCase() + ph.slice(1))),
@@ -69,7 +92,7 @@ function themeChips(params, installed) {
     Object.entries(THEMES).map(([k, v]) => chip(params, 'theme', k, v)));
 }
 
-export async function render(main, { params }) {
+export async function render(main, { params, state }) {
   const filters = new URLSearchParams(params);
   filters.delete('timed');
   const query = filters.toString();
@@ -82,6 +105,8 @@ export async function render(main, { params }) {
     ? Math.round(Math.min(30, Math.max(5, p.clock_before / MOVES_TO_GO + (p.increment ?? 0))))
     : TIMES.includes(Number(params.get('timed'))) ? Number(params.get('timed')) : 0;
   const mode = drill ? 'clock' : limit ? 'timed' : undefined;
+  const think = thinkFirst(state?.rating);
+  const asking = think && !limit && !!p; // no questions against the clock
 
   const header = h('div.row', { style: 'justify-content:space-between' },
     h('h1', { style: 'margin:0' }, 'Train'),
@@ -97,7 +122,7 @@ export async function render(main, { params }) {
       : params.get('drill') ? 'No positions from your games with clock data are due. Games with a clock are analysed automatically; come back after you play more.'
       : params.get('game') ? 'You\'ve practised every position from this game that\'s due. Missed ones come back in 10 minutes.'
       : query ? 'Nothing due with this filter. Clear it or come back later.' : 'Nothing is due right now. Play some games and come back: new games are analysed automatically, and reviews reappear on schedule.';
-    mount(main, h('div.stack', header, filterChips(params), themeChips(params, publicInstalled), h('div.card.empty.stack',
+    mount(main, h('div.stack', header, filterChips(params, think), themeChips(params, publicInstalled), h('div.card.empty.stack',
       h('h2', none ? 'No puzzles yet' : 'All caught up'),
       h('p.muted', none ? 'Import and analyse your games; every mistake you made becomes a puzzle here.' : why),
       !publicInstalled && !query ? h('p.muted', 'Want more? Install the Lichess puzzle set in Setup and you\'ll get puzzles matched to your weak spots whenever your own run out.') : null,
@@ -130,15 +155,19 @@ export async function render(main, { params }) {
   }
   const stopTimer = () => clearInterval(timer);
 
-  const context = isPublic
+  const context = p.transfer
+    ? h('p.muted.small', `A new position with the same idea as a puzzle you missed from your game against ${p.transfer.opponent}. Spotting the idea somewhere new is how it sticks; that puzzle comes next. (Lichess puzzle · rating ${p.rating})`)
+    : isPublic
     ? h('p.muted.small', `Lichess puzzle · rating ${p.rating}. ${theme ? `Practising: ${themeLabel(theme).toLowerCase()}.` : 'Picked because it trains what your own games need.'} Lichess puzzles accept only their move (or any mate in one).`)
     : h('p.muted.small', `You went wrong here in your ${p.time_class} game against ${p.color === 'w' ? p.black : p.white} (${p.opening}), at move ${moveNumber(p.ply)}.`,
         drill ? ` You had ${fmtClock(p.clock_before)} left${p.increment ? ` (+${p.increment}s a move)` : ''}; to last about ${MOVES_TO_GO} more moves, that's ${limit}s for this one.` : '');
 
-  mount(main, h('div.stack', header, filterChips(params), themeChips(params, publicInstalled),
+  const threatBox = h('div', { style: 'display:contents' }); // no gap in the side column when empty
+  mount(main, h('div.stack', header, filterChips(params, think), themeChips(params, publicInstalled),
     h('div.prompt.only-sm', `${colorName(p.color)} to move`, drill ? h('span.small.muted', ` · you had ${fmtClock(p.clock_before)} left: ${limit}s`) : null),
     limit ? h('div.row', { style: 'gap:10px' }, h('div.bar-eval', { style: 'flex:1' }, timerBar), timerText) : null,
     h('div.board-layout', board.el, h('div.side',
+      threatBox, // beside the board on wide screens, right under it on phones: you need the position to answer
       h('div.card.stack',
         h('div.prompt', `${colorName(p.color)} to move. Find the best move.`),
         context,
@@ -150,7 +179,44 @@ export async function render(main, { params }) {
           limit ? null : h('button.btn', { onclick: hint }, 'Hint'),
           h('button.btn', { onclick: () => answer(null) }, 'Show answer'))),
       feedback, lines))));
-  board.show(p.fen, { orientation: p.color, movable: true, lastMove: p.last_move });
+  board.show(p.fen, { orientation: p.color, movable: !asking, lastMove: p.last_move });
+
+  // ---- think first: what are they threatening? ----
+  let threat = null; // the engine's answer, used again to explain the solution
+  if (asking) askThreat();
+  async function askThreat() {
+    mount(threatBox, h('div.card.stack', h('p.muted', { style: 'margin:0' }, 'Before you move: what is your opponent threatening? Looking…')));
+    let q = null;
+    let inCheck = false;
+    try {
+      const r = await api('/threat', { fen: p.fen });
+      threat = r.threat;
+      inCheck = r.inCheck;
+      q = inCheck ? null : threatQuestion(p.fen, threat?.uci ?? null, { line: threat?.line });
+    } catch { /* engine busy or offline: just let them play */ }
+    const go = () => { if (!answered) board.show(p.fen, { movable: true, lastMove: p.last_move }); };
+    if (!q) {
+      mount(threatBox, inCheck ? h('div.card', h('p', { style: 'margin:0' }, 'You\'re in check: deal with that first.')) : null);
+      go();
+      return;
+    }
+    const pick = (choice) => {
+      const right = choice === q.answer;
+      const line = threat ? sanLine(fenAfterPass(p.fen), threat.line) : [];
+      mount(threatBox, h(`div.card.stack.feedback.${right ? 'right' : 'wrong'}`,
+        h('p', { style: 'margin:0' }, h('strong', right ? '✓ Right. ' : choice ? '✗ Not quite. ' : ''),
+          threat ? `They threaten: ${q.answer}.` : 'Nothing serious is threatened, so look for your own best move.'),
+        threat && line.length > 1 ? h('p.small.muted', { style: 'margin:0' }, `If you ignored it: ${line.join(' ')}`) : null,
+        h('p.small', { style: 'margin:0' }, threat ? 'Keep that in mind: your move has to deal with it, or do something even stronger.' : 'Now: checks, captures and threats for you.')));
+      if (threat && !answered) board.show(p.fen, { movable: true, lastMove: p.last_move, shapes: [arrow(threat.uci, 'red')] });
+      else go();
+    };
+    mount(threatBox, h('div.card.stack',
+      h('p', { style: 'margin:0' }, h('strong', 'Before you move: '), 'what is your opponent threatening?'),
+      h('div.stack', { style: 'gap:6px' }, q.options.map((o) => h('button.btn.choice', { type: 'button', onclick: () => pick(o) }, o))),
+      h('button.btn', { type: 'button', style: 'align-self:flex-start', onclick: () => pick(null) }, 'Not sure: show me')));
+  }
+  const fenAfterPass = (fen) => { const parts = fen.split(' '); parts[1] = parts[1] === 'w' ? 'b' : 'w'; parts[3] = '-'; return parts.join(' '); };
 
   function hint() {
     board.cg.setAutoShapes([{ orig: p.solutions[0].slice(0, 2), brush: 'yellow' }]);
@@ -169,14 +235,14 @@ export async function render(main, { params }) {
         answered = true;
         stopTimer();
         if (!first) {
-          first = await api(attemptUrl, isPublic ? { giveUp: true, ms, mode } : { uci: p.played_uci, ms, mode });
+          first = await api(attemptUrl, isPublic ? { giveUp: true, ms, mode, forPuzzle: p.transfer?.for } : { uci: p.played_uci, ms, mode });
           session.tried++;
         }
         return showResult({ correct: false, gaveUp: true, timedOut, schedule: first.schedule });
       }
       board.show(board.chess.fen(), { lastMove: uci });
       mount(feedback, h('p.muted', `Checking ${san}…`));
-      const result = await api(attemptUrl, { uci, ms, retry: !!first, mode });
+      const result = await api(attemptUrl, { uci, ms, retry: !!first, mode, forPuzzle: p.transfer?.for });
       if (answered) return; // the clock ran out while we were checking
       tries++;
       if (!first) {
@@ -220,16 +286,24 @@ export async function render(main, { params }) {
 
   function showResult(r, san) {
     const best = p.best_line;
+    mount(threatBox);
+    // why the answer works, in words (the engine's line alone doesn't say)
+    const reasons = whyItWorks(p.fen, best.uci, { maxPlies: isPublic ? 20 : 6, threatUci: threat?.uci });
+    const why = reasons.length
+      ? h('div.stack', { style: 'gap:4px' }, h('strong', `Why ${best.san[0]} works`), reasons.map((t) => h('p', { style: 'margin:0' }, t)))
+      : !isPublic ? h('p', { style: 'margin:0' }, `${best.san[0]} keeps your winning chances at ${pct(p.win_after_best)}. Step through the best line below to see how.`) : null;
     const fast = r.correct && r.seconds != null ? ` in ${r.seconds.toFixed(1)}s` : '';
     const verdict = r.correct
       ? h('div.feedback.right.stack',
           h('div.prompt.ok', tries > 1 ? `✓ ${san} — found it on try ${tries}${fast}` : `✓ ${san} — correct${fast}!`),
-          r.how === 'engine' ? h('p.small.muted', `The engine's top choice was ${best.san[0]}, but ${san} is just as good.`) : null)
+          r.how === 'engine' ? h('p.small.muted', `The engine's top choice was ${best.san[0]}, but ${san} is just as good.`) : null,
+          why)
       : h('div.feedback.wrong.stack',
           h('div.prompt.cls.blunder', r.timedOut ? `⏱ Time's up. The answer was ${best.san[0]}` : `The answer was ${best.san[0]}`),
           r.timedOut ? h('p.small', drill
             ? 'In the game you\'d have had to move by now. When you\'re short of time, play the first safe move that doesn\'t hang anything: checks, captures and threats first.'
-            : 'In a real game, a decent move in time beats a perfect move too late. Look at checks, captures and threats first; they are usually where the answer is.') : null);
+            : 'In a real game, a decent move in time beats a perfect move too late. Look at checks, captures and threats first; they are usually where the answer is.') : null,
+          why);
 
     const buttons = h('div.row',
       !r.correct ? h('button.btn', { onclick: retryPuzzle }, '↺ Play it yourself') : null,

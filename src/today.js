@@ -68,7 +68,7 @@ export function todayCounts(store, username, now = Date.now()) {
     WHERE g.username = ? AND a.at >= ?`, username, from);
   const pub = store.get(`SELECT COUNT(*) AS n, COALESCE(SUM(correct), 0) AS solved, COALESCE(SUM(mode IN ('timed', 'clock')), 0) AS timed
     FROM public_attempts WHERE username = ? AND at >= ?`, username, from);
-  const lessons = store.get(`SELECT COUNT(*) AS n FROM activity WHERE username = ? AND kind = 'lesson' AND at >= ?`, username, from).n;
+  const lessons = store.get(`SELECT COUNT(*) AS n FROM activity WHERE username = ? AND kind IN ('lesson', 'principles') AND at >= ?`, username, from).n;
   return { puzzles: own.n + pub.n, solved: own.solved + pub.solved, timed: own.timed + pub.timed, lessons };
 }
 
@@ -141,6 +141,7 @@ export function todayReport(store, username, { rating = null, now = Date.now() }
     clockPuzzles,
     lastGame: lastGame(store, username),
     line: nextLine(store, username, rating, now),
+    level: levelFor(rating), // beginners get the opening-principles game instead of a line to memorise
     rivals: everyone.length > 1 ? everyone : null,
     sharing: store.profiles().find((p) => p.username === username)?.share_stats ?? true,
   };

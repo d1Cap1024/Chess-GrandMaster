@@ -30,6 +30,7 @@ GM_DB=/tmp/gm-dev.sqlite GM_SYNC_HOURS=0 PORT=5180 npm start
 | `src/chesscom.js`, `src/lichess.js`, `src/publicPuzzles.js` | Chess.com and Lichess games, the Lichess puzzle set |
 | `src/push.js`, `src/backup.js` | Web push reminders (RFC 8291/8292), backups and PGN export |
 | `public/` | The frontend: plain ES modules, no build step. One file per page in `public/js/views/` |
+| `public/js/why.js`, `public/js/principles.js` | Explanations in words: threats, why a move works, opening principles (also used by the server and tests) |
 | `test/` | `node:test` tests; `npm test` runs them all |
 
 ## Guidelines
@@ -39,6 +40,7 @@ GM_DB=/tmp/gm-dev.sqlite GM_SYNC_HOURS=0 PORT=5180 npm start
   deliver their own reminders. No analytics, no accounts, no AI models.
 - **Every level.** Don't write copy or features only for beginners; scale them (see the levels in
   `public/js/curriculum.js`).
+- **Understanding over memorising.** Wherever GM gives an answer, it should also say why, in plain words.
 - **Phones first.** Check new screens at phone width (390 px) as well as on a desktop.
 - **Tests.** Add or update tests for logic you change, and run `npm test` before opening a pull request.
 - **Database changes** go in `migrate()` in `src/db.js` so existing databases keep working.

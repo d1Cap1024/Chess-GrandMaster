@@ -102,6 +102,7 @@ function migrate(db) {
   }
   addColumn('attempts', 'mode', 'TEXT');
   addColumn('public_attempts', 'mode', 'TEXT');
+  addColumn('public_attempts', 'for_puzzle', 'INT'); // a fresh position practising a puzzle you missed
   // everyone with games, plus the old single player, has a profile
   const now = Date.now();
   if (owner) db.prepare('INSERT OR IGNORE INTO profiles (username, created_at) VALUES (?, ?)').run(owner, now);
@@ -378,14 +379,14 @@ export class Store {
    * Next Lichess puzzle: a due review first, else a new one near `rating`, preferring `themes`
    * (whatever your own games say you need). Recently tried puzzles are held back.
    */
-  nextPublic(username, { rating, themes = [], strict = false, now = Date.now() } = {}) {
+  nextPublic(username, { rating, themes = [], strict = false, freshOnly = false, now = Date.now() } = {}) {
     const recent = `SELECT puzzle_id FROM public_attempts WHERE username = ? ORDER BY id DESC LIMIT 6`;
     // strict: only these themes (practising one theme), reviews included
     const only = strict && themes.length ? `AND (${themes.map(() => "(' ' || q.themes || ' ') LIKE ?").join(' OR ')})` : '';
     const onlyArgs = only ? themes.map((t) => `% ${t} %`) : [];
     const due = this.db.prepare(`SELECT q.id FROM public_progress pr JOIN public_puzzles q ON q.id = pr.puzzle_id
       WHERE pr.username = ? AND pr.due_at <= ? AND q.id NOT IN (${recent}) ${only} ORDER BY pr.due_at LIMIT 1`).get(username, now, username, ...onlyArgs);
-    if (due) return this.getPublic(username, due.id);
+    if (due && !freshOnly) return this.getPublic(username, due.id);
     const fresh = (lo, hi, theme) => this.db.prepare(`SELECT q.id FROM public_puzzles q
       WHERE q.rating BETWEEN ? AND ? ${theme ? 'AND (\' \' || q.themes || \' \') LIKE ?' : ''}
         AND NOT EXISTS (SELECT 1 FROM public_progress pr WHERE pr.username = ? AND pr.puzzle_id = q.id)
@@ -398,16 +399,26 @@ export class Store {
     return null;
   }
 
-  recordPublicAttempt(username, id, { correct, ms, schedule, mode = null, now = Date.now() }) {
+  recordPublicAttempt(username, id, { correct, ms, schedule, mode = null, forPuzzle = null, now = Date.now() }) {
     this.tx(() => {
-      this.db.prepare('INSERT INTO public_attempts (username, puzzle_id, at, correct, ms, mode) VALUES (?,?,?,?,?,?)')
-        .run(username, id, now, correct ? 1 : 0, ms ?? null, mode);
+      this.db.prepare('INSERT INTO public_attempts (username, puzzle_id, at, correct, ms, mode, for_puzzle) VALUES (?,?,?,?,?,?,?)')
+        .run(username, id, now, correct ? 1 : 0, ms ?? null, mode, forPuzzle);
       this.db.prepare(`INSERT INTO public_progress (username, puzzle_id, due_at, interval_days, ease, reps, lapses, last_result)
         VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(username, puzzle_id) DO UPDATE SET due_at = excluded.due_at,
         interval_days = excluded.interval_days, ease = excluded.ease, reps = excluded.reps, lapses = excluded.lapses,
         last_result = excluded.last_result`)
         .run(username, id, schedule.dueAt, schedule.intervalDays, schedule.ease, schedule.reps, schedule.lapses, correct ? 'pass' : 'fail');
     });
+  }
+
+  /**
+   * Should a missed puzzle be practised with a fresh position first? Yes when you missed it last time
+   * and haven't tried a "same idea" Lichess puzzle for it since.
+   */
+  wantsTransfer(username, puzzle) {
+    if (!puzzle || puzzle.last_result !== 'fail' || !puzzle.reps) return false;
+    const last = this.db.prepare('SELECT MAX(at) AS at FROM attempts WHERE puzzle_id = ?').get(puzzle.id).at ?? 0;
+    return !this.db.prepare('SELECT 1 FROM public_attempts WHERE username = ? AND for_puzzle = ? AND at > ?').get(username, puzzle.id, last);
   }
 
   all(sql, ...args) { return this.db.prepare(sql).all(...args); }

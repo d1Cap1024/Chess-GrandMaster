@@ -21,6 +21,7 @@ import { downloadPuzzleSample, toTrainPuzzle, TAG_THEMES } from './publicPuzzles
 import { todayReport, streak, dayKey } from './today.js';
 import { vapidKeys, sendPush, isPushEndpoint } from './push.js';
 import { copyDatabase, dailyBackup, gamesPgn, puzzlesPgn } from './backup.js';
+import { passFen, material } from '../public/js/why.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const PORT = Number(process.env.PORT ?? 5177);
@@ -135,7 +136,7 @@ route('GET', /^\/api\/today$/, (_, __, ___, u) => todayReport(store, need(u), { 
 
 // Games against the coach happen in the browser; they still count toward the streak.
 route('POST', /^\/api\/activity$/, (_, body, __, user) => {
-  if (!['play'].includes(body.kind)) throw httpError(400, 'Unknown activity');
+  if (!['play', 'principles'].includes(body.kind)) throw httpError(400, 'Unknown activity');
   store.logActivity(need(user), body.kind);
   return { ok: true };
 });
@@ -266,6 +267,16 @@ route('GET', /^\/api\/puzzles\/next$/, (_, __, query, u) => {
   }
   const filter = { phase: query.get('phase'), tag: query.get('tag'), opening: query.get('opening'), game: query.get('game'), drill: query.get('drill') };
   const own = store.nextPuzzle(u, { filter });
+  // Missed this one last time? First a fresh position with the same idea: finding the pattern somewhere
+  // new shows you learned it, not just this position's answer.
+  const plain = !filter.phase && !filter.opening && !filter.game && !filter.drill && !filter.tag;
+  if (own && plain && publicInstalled && store.wantsTransfer(u, own)) {
+    const themes = [...new Set((own.tags ?? []).flatMap((t) => TAG_THEMES[t] ?? []))];
+    const row = themes.length ? store.nextPublic(u, { rating, themes, strict: true, freshOnly: true }) : null;
+    if (row) {
+      return { puzzle: { ...toTrainPuzzle(row), transfer: { for: own.id, opponent: own.color === 'w' ? own.black : own.white, tags: own.tags } }, counts, publicInstalled };
+    }
+  }
   if (own || filter.phase || filter.opening || filter.game || filter.drill) return { puzzle: own, counts, publicInstalled };
   // Nothing of your own due: a Lichess puzzle that trains your most common mistakes.
   const tags = filter.tag ? [filter.tag] : store.all(`SELECT t.value AS tag, COUNT(*) AS n
@@ -290,7 +301,8 @@ route('POST', /^\/api\/public\/([\w-]+)\/attempt$/, async (m, body, _, user) => 
   }
   if (body.retry) return verdict;
   const next = schedule(row, verdict.correct);
-  store.recordPublicAttempt(u, row.id, { correct: verdict.correct, ms: body.ms, schedule: next, mode: attemptMode(body) });
+  const forPuzzle = Number.isInteger(body.forPuzzle) ? body.forPuzzle : null;
+  store.recordPublicAttempt(u, row.id, { correct: verdict.correct, ms: body.ms, schedule: next, mode: attemptMode(body), forPuzzle });
   return { ...verdict, schedule: next };
 });
 
@@ -328,6 +340,45 @@ route('POST', /^\/api\/public-puzzles\/install$/, () => {
   });
   return { ok: true };
 });
+
+// "What are they threatening?": the opponent's best move if you could pass, when it would cost you.
+const threatCache = new Map();
+route('POST', /^\/api\/threat$/, async (_, body, __, user) => {
+  need(user);
+  const fen = String(body.fen ?? '');
+  let me;
+  try { me = new Chess(fen).turn(); } catch { throw httpError(400, 'Bad position'); }
+  if (threatCache.has(fen)) return threatCache.get(fen);
+  const pass = passFen(fen);
+  let result = { inCheck: true, threat: null };
+  if (pass) {
+    checker ??= await new Engine().init();
+    const now = await checker.analyse(fen, { nodes: 120_000 });
+    const after = await checker.analyse(pass, { nodes: 120_000 });
+    const winNow = moverWin(scoreToCp(now.lines[0]?.score ?? { cp: 0 }), me);
+    const winIfPass = moverWin(scoreToCp(after.lines[0]?.score ?? { cp: 0 }), me);
+    const pv = after.lines[0]?.pv ?? [];
+    // A threat is what you'd call one over the board: they mate you, or they win material. (Losing
+    // winning chances alone isn't enough: passing also throws away your own chances, like a mate in one.)
+    const mates = after.lines[0]?.score?.mate != null && winIfPass === 0;
+    const real = pv[0] && winNow - winIfPass >= 10 && (mates || materialSwing(pass, pv.slice(0, 4)) >= 2);
+    result = { inCheck: false, threat: real ? { uci: pv[0], line: pv.slice(0, 3), cost: Math.round(winNow - winIfPass) } : null };
+  }
+  if (threatCache.size > 500) threatCache.delete(threatCache.keys().next().value);
+  threatCache.set(fen, result);
+  return result;
+});
+
+/** Material the side to move in `fen` gains over `line` (pawn 1, knight/bishop 3, rook 5, queen 9). */
+function materialSwing(fen, line) {
+  const chess = new Chess(fen);
+  const side = chess.turn();
+  const before = material(chess, side) - material(chess, side === 'w' ? 'b' : 'w');
+  for (const u of line) {
+    try { chess.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }); } catch { break; }
+  }
+  return material(chess, side) - material(chess, side === 'w' ? 'b' : 'w') - before;
+}
 
 route('GET', /^\/api\/puzzles\/(\d+)$/, (m, _, __, u) => {
   const p = store.getPuzzle(Number(m[1]));

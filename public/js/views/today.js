@@ -38,7 +38,15 @@ function routine(t) {
     ? { label: 'Time-trouble drill', detail: 'Find a good move with the clock you had in your games', href: '#/train?drill=clock' }
     : { label: 'Timed puzzles', detail: '30 seconds each: practise deciding fast', href: '#/train?timed=30' });
   Object.assign(items.at(-1), { done: done.timed >= goals.timed, progress: `${Math.min(done.timed, goals.timed)}/${goals.timed}` });
-  if (line) {
+  if (t.level === 'beginner') {
+    // understanding before memorising: the principles first, lines later
+    items.push({
+      label: 'Opening principles game',
+      detail: 'Ten opening moves; GM checks the centre, development, castling and hanging pieces',
+      href: '#/learn/principles',
+      done: done.lessons >= goals.lessons,
+    });
+  } else if (line) {
     items.push({
       label: line.review ? `Review ${line.title}` : `Learn ${line.title}`,
       detail: line.review ? (line.dueCount > 1 ? `${line.dueCount} opening lines are due` : 'Play it from memory') : 'A new line for your repertoire',

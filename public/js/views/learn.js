@@ -4,11 +4,13 @@ import { h, mount } from '../dom.js';
 import { createBoard, arrow, Chess } from '../board.js';
 import { BrowserEngine } from '../engine.js';
 import { PRINCIPLES, OPENINGS, POSITIONS, LEVELS, levelFor } from '../curriculum.js';
+import { openingFeedback, openingSummary } from '../principles.js';
 
 export async function render(main, ctx) {
   const [kind, id] = ctx.rest;
   if (kind === 'line') return drillLine(main, OPENINGS.find((o) => o.id === id));
   if (kind === 'pos') return practisePosition(main, POSITIONS.find((p) => p.id === id));
+  if (kind === 'principles') return principlesGame(main, ctx);
   return index(main, ctx);
 }
 
@@ -23,7 +25,7 @@ function lineStatus(p) {
 }
 
 const START_HERE = {
-  beginner: 'The fastest way to win more: know your first 6–8 moves by heart, don\'t leave pieces where they can be taken, and move quickly. Learn one line a day; review the due ones first.',
+  beginner: 'The fastest way to win more: follow the opening principles (centre, develop, castle), never leave a piece where it can be taken, and take what they leave you. Practise that in the opening game below; learn a line when you want one ready.',
   club: 'Know your repertoire 10+ moves deep so you reach the middlegame with time on the clock, and master the endgames that decide club games: Lucena, Philidor and the minor-piece mates.',
   advanced: 'Main-line theory where one tempo matters, and technical endgames you must be able to play perfectly in time trouble. Drill the lines until they\'re automatic.',
 };
@@ -82,13 +84,17 @@ async function index(main, ctx) {
       h('h2', 'Start here'),
       h('p', START_HERE[level]),
       h('div.row',
-        dueLines.length ? h('a.btn.primary', { href: `#/learn/line/${dueLines[0].id}` }, `Review due line (${dueLines.length})`) : null,
-        nextNew ? h(`a.btn${dueLines.length ? '' : '.primary'}`, { href: `#/learn/line/${nextNew.id}` }, `Learn next: ${nextNew.title}`) : null)),
+        level === 'beginner' ? h('a.btn.primary', { href: '#/learn/principles' }, 'Play the opening principles game') : null,
+        dueLines.length ? h(`a.btn${level === 'beginner' ? '' : '.primary'}`, { href: `#/learn/line/${dueLines[0].id}` }, `Review due line (${dueLines.length})`) : null,
+        nextNew ? h(`a.btn${dueLines.length || level === 'beginner' ? '' : '.primary'}`, { href: `#/learn/line/${nextNew.id}` }, `Learn next: ${nextNew.title}`) : null)),
 
     repertoireCard(report),
 
-    level === 'beginner' ? h('details.card', h('summary', h('strong', 'Opening principles')),
-      h('div.stack', { style: 'margin-top:12px' }, PRINCIPLES.map(([t, d]) => h('div', h('strong', t), h('p.small.muted', d))))) : null,
+    h('div.card.stack',
+      h('h2', 'Opening principles'),
+      h('p.small.muted', 'Play the first ten moves of a game against Stockfish. After each move GM tells you which principle it follows or breaks, and catches pieces left hanging. No moves to memorise.'),
+      level === 'beginner' ? h('div.stack', PRINCIPLES.map(([t, d]) => h('div', h('strong', t), h('p.small.muted', { style: 'margin:0' }, d)))) : null,
+      h('div.row', h('a.btn', { href: '#/learn/principles' }, 'Play as White'), h('a.btn', { href: '#/learn/principles?side=b' }, 'Play as Black'))),
 
     groups.map((g) => h('div.card.stack',
       h('h2', g === 'White' ? 'Your openings as White' : `As Black — ${g.replace('Black vs ', 'against ')}`),
@@ -127,6 +133,11 @@ async function drillLine(main, line) {
 
   const note = h('div.card.stack');
   const sideName = line.side === 'w' ? 'White' : 'Black';
+  const mine = (i) => (i % 2 === 0) === (line.side === 'w');
+  // From memory, a few of your moves also ask why: the idea is what you need when the opponent leaves the line.
+  const whyAt = learning ? new Set() : new Set(shuffle([...line.moves.keys()].filter((i) => mine(i) && line.notes[i])).slice(0, 3));
+  let whyMisses = 0;
+  let whyAsked = 0;
   const board = createBoard({ orientation: line.side, onMove: (uci) => attempt(uci) });
 
   mount(main, h('div.stack',
@@ -137,7 +148,7 @@ async function drillLine(main, line) {
         h('p', line.intro),
         h('p.small.muted', learning
           ? `First time: play the move shown by the arrow. You are ${sideName}.`
-          : `From memory: play ${sideName}'s moves. Mistakes send the line back for review sooner.`))))));
+          : `From memory: play ${sideName}'s moves, and say why for a few of them. Slips send the line back for review sooner.${line.level === 'beginner' ? ' A different good move counts too; GM shows you the line\'s move after.' : ''}`))))));
 
   function step() {
     // auto-play the opponent's moves
@@ -162,9 +173,23 @@ async function drillLine(main, line) {
     if (uci === expected || (uci.length === 5 && uci.slice(0, 4) === expected)) {
       const explained = line.notes[ply];
       ply++;
+      if (whyAt.has(ply - 1)) return askWhy(ply - 1);
       if (!learning && explained) mount(note, h('p.ok', `✓ ${line.moves[ply - 1]} — ${explained}`));
       setTimeout(step, learning ? 150 : 600);
       return;
+    }
+    // Beginners: any move that follows the principles and hangs nothing is fine; then learn the line's move.
+    if (!learning && line.level === 'beginner') {
+      const earlier = [...Array(ply).keys()].filter(mine).map((i) => { const u = uciOf(i); return { from: u.slice(0, 2), to: u.slice(2, 4), castled: line.moves[i].startsWith('O-O') }; });
+      const fb = openingFeedback(positions[ply].fen(), uci, earlier);
+      if (fb && fb.good.length && !fb.bad.length) {
+        board.show(positions[ply].fen(), { lastMove: ply ? uciOf(ply - 1) : undefined, movable: true, shapes: [arrow(expected, 'green')] });
+        mount(note,
+          h('p.prompt.ok', `👍 ${fb.san} is a good move too.`),
+          h('p', fb.good.join(' ')),
+          h('p', 'This line plays ', h('strong', line.moves[ply]), line.notes[ply] ? ` — ${line.notes[ply]}` : '.', ' Play it to continue.'));
+        return;
+      }
     }
     mistakes++;
     board.show(positions[ply].fen(), { lastMove: ply ? uciOf(ply - 1) : undefined, movable: true, shapes: [arrow(expected, 'green')] });
@@ -177,21 +202,188 @@ async function drillLine(main, line) {
   async function finish() {
     finished = true;
     board.show(positions.at(-1).fen(), { lastMove: uciOf(line.moves.length - 1) });
-    const result = learning ? 'learned' : mistakes ? 'fail' : 'pass';
+    const result = learning ? 'learned' : mistakes || whyMisses ? 'fail' : 'pass';
     const saved = await api(`/lessons/${line.id}`, { result });
     const next = OPENINGS[OPENINGS.indexOf(line) + 1];
     mount(note,
-      h('p.prompt.ok', learning ? '✓ Line complete' : mistakes ? `Done, with ${mistakes} slip${mistakes > 1 ? 's' : ''}` : '✓ Perfect from memory'),
+      h('p.prompt.ok', learning ? '✓ Line complete' : mistakes ? `Done, with ${mistakes} slip${mistakes > 1 ? 's' : ''}` : whyMisses ? '✓ Every move right' : '✓ Perfect from memory'),
+      whyAsked ? h('p', `Ideas: ${whyAsked - whyMisses} of ${whyAsked} right.`) : null,
       h('p', learning
         ? 'Now try it from memory. It comes back for review in 10 minutes.'
-        : mistakes ? 'It comes back soon so it sticks.' : `Next review in ${Math.max(1, Math.round(saved.interval_days))} day(s).`),
+        : mistakes || whyMisses ? `It comes back soon so ${mistakes ? 'the moves' : 'the ideas'} stick.` : `Next review in ${Math.max(1, Math.round(saved.interval_days))} day(s).`),
       h('div.row',
         learning ? h('button.btn.primary', { onclick: () => window.dispatchEvent(new HashChangeEvent('hashchange')) }, 'Try from memory now') : null,
         h('a.btn', { href: '#/learn' }, 'Back to Learn'),
         next ? h('a.btn', { href: `#/learn/line/${next.id}` }, `Next: ${next.title}`) : null));
   }
 
+  /** "Why is this a good move?": the line's own note against notes about other kinds of moves. */
+  function askWhy(i) {
+    whyAsked++;
+    board.show(positions[i + 1].fen(), { lastMove: uciOf(i), movable: false });
+    const options = shuffle([line.notes[i], ...whyDistractors(line.moves[i], line.notes[i])]);
+    const buttons = h('div.stack', { style: 'gap:6px' });
+    const answer = (choice, btn) => {
+      const right = choice === line.notes[i];
+      if (!right) whyMisses++;
+      for (const b of buttons.children) {
+        b.disabled = true;
+        if (b.textContent === line.notes[i]) b.classList.add('right');
+      }
+      if (!right) btn.classList.add('wrong');
+      mount(note,
+        h(`p.prompt${right ? '.ok' : '.cls.blunder'}`, right ? `✓ Exactly.` : `✗ The idea behind ${line.moves[i]}:`),
+        h('p', line.notes[i]),
+        buttons,
+        h('button.btn.primary', { type: 'button', onclick: step }, 'Continue'));
+    };
+    for (const o of options) buttons.append(h('button.btn.choice', { type: 'button', onclick: (e) => answer(o, e.currentTarget) }, o));
+    mount(note, h('p.prompt.ok', `✓ ${line.moves[i]}`), h('p', h('strong', 'Why is it a good move?')), buttons);
+  }
+
   step();
+}
+
+function shuffle(xs) {
+  const a = [...xs];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+
+/** Kind of move, so wrong answers come from clearly different moves (a castling note for a pawn move, …). */
+const moveKind = (san) => (san.startsWith('O-O') ? 'castle' : /^[a-h]/.test(san) ? 'pawn' : san[0]);
+
+/** Two notes about other kinds of moves, from any line, as wrong answers (one per kind, so no near-twins). */
+function whyDistractors(san, right) {
+  const pool = OPENINGS.flatMap((o) => Object.entries(o.notes).map(([i, text]) => ({ text, kind: moveKind(o.moves[i]) })))
+    .filter((n) => n.kind !== moveKind(san) && n.text !== right);
+  const out = [];
+  const kinds = new Set();
+  for (const n of shuffle(pool)) {
+    if (out.length === 2) break;
+    if (!kinds.has(n.kind)) { kinds.add(n.kind); out.push(n.text); }
+  }
+  return out;
+}
+
+/**
+ * The first ten moves of a game against Stockfish, with feedback on the opening principles after every
+ * move and a summary at the end. For beginners, instead of memorising lines.
+ */
+async function principlesGame(main, ctx) {
+  const color = ctx.params.get('side') === 'b' ? 'b' : 'w';
+  const MOVES = 10;
+  let chess = new Chess();
+  let mine = [];
+  let log = [];
+  let busy = false;
+  let over = false;
+  let engine = null;
+  const status = h('div.card.stack');
+  const history = h('div.stack', { style: 'gap:2px' });
+  const board = createBoard({ orientation: color, onMove: (uci) => userMove(uci) });
+  const lastMove = () => { const m = chess.history({ verbose: true }).at(-1); return m ? m.from + m.to : undefined; };
+  const say = (...c) => mount(status, c);
+
+  mount(main, h('div.stack',
+    h('div.row', h('a.btn', { href: '#/learn' }, '◀ Learn'), h('h1', { style: 'margin:0' }, 'Opening principles game')),
+    h('div.chips',
+      h(`a.chip${color === 'w' ? '.on' : ''}`, { href: '#/learn/principles' }, 'Play White'),
+      h(`a.chip${color === 'b' ? '.on' : ''}`, { href: '#/learn/principles?side=b' }, 'Play Black')),
+    h('div.board-layout', board.el, h('div.side',
+      status,
+      h('div.card.stack', h('h3', 'Your moves'), history),
+      h('details.card', h('summary', h('strong', 'The principles')),
+        h('div.stack', { style: 'margin-top:10px' }, PRINCIPLES.map(([t, d]) => h('div', h('strong', t), h('p.small.muted', { style: 'margin:0' }, d)))))))));
+
+  say(h('p.muted', 'Starting Stockfish…'));
+  board.show(chess.fen(), { orientation: color, movable: false });
+  engine = await new BrowserEngine().init({ 'Skill Level': 2 });
+  start();
+
+  function start() {
+    chess = new Chess();
+    mine = [];
+    log = [];
+    over = false;
+    mount(history, h('p.small.muted', 'Nothing yet.'));
+    say(h('div.prompt', `Play your first ${MOVES} moves`), h('p.muted', 'Centre, develop your knights and bishops, castle, and never leave a piece where it can be taken. GM comments on every move.'));
+    if (color === 'b') reply(); else yourTurn();
+  }
+
+  function yourTurn() { board.show(chess.fen(), { orientation: color, movable: true, lastMove: lastMove() }); }
+
+  function userMove(uci) {
+    if (busy || over) return;
+    const fb = openingFeedback(chess.fen(), uci, mine);
+    if (!fb) { yourTurn(); return; }
+    const m = chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] ?? 'q' });
+    mine.push({ from: m.from, to: m.to, castled: fb.castled });
+    log.push(fb);
+    showFeedback(fb);
+    if (chess.isGameOver() || mine.length >= MOVES) { finish(); return; }
+    reply();
+  }
+
+  function showFeedback(fb) {
+    const n = mine.length;
+    say(
+      h('div.prompt', `Move ${n}: ${fb.san}`),
+      fb.good.map((t) => h('p.ok', { style: 'margin:0' }, `✓ ${t}`)),
+      fb.bad.map((t) => h('p.cls.blunder', { style: 'margin:0;white-space:normal' }, `✗ ${t}`)),
+      !fb.good.length && !fb.bad.length ? h('p.muted', { style: 'margin:0' }, 'Fine. Keep developing.') : null,
+      fb.bad.length ? h('button.btn', { type: 'button', onclick: takeBack }, '↺ Take it back') : null);
+    mount(history, log.map((f, i) => h('div.small', h('strong', `${i + 1}. ${f.san}`), ' ',
+      f.bad.length ? h('span.cls.blunder', '✗') : f.good.length ? h('span.ok', '✓') : '·')));
+  }
+
+  async function reply() {
+    busy = true;
+    board.show(chess.fen(), { movable: false, lastMove: lastMove() });
+    const { bestmove } = await engine.search(chess.fen(), 'movetime 300');
+    if (over) return;
+    if (bestmove) chess.move({ from: bestmove.slice(0, 2), to: bestmove.slice(2, 4), promotion: bestmove[4] });
+    busy = false;
+    if (chess.isGameOver()) { finish(); return; }
+    yourTurn();
+  }
+
+  function takeBack() {
+    if (busy || !mine.length) return;
+    // back to before your last move (and the reply to it)
+    while (chess.history().length && chess.turn() !== color) chess.undo();
+    chess.undo();
+    mine.pop();
+    log.pop();
+    over = false;
+    say(h('div.prompt', 'Taken back. Try another move.'));
+    mount(history, log.map((f, i) => h('div.small', h('strong', `${i + 1}. ${f.san}`))));
+    yourTurn();
+  }
+
+  function finish() {
+    over = true;
+    board.show(chess.fen(), { movable: false, lastMove: lastMove() });
+    const s = openingSummary(chess.fen(), color);
+    const hung = log.filter((f) => f.hung).length;
+    const missed = log.filter((f) => f.bad.some((t) => t.startsWith('You could have taken'))).length;
+    const habits = log.filter((f) => f.bad.some((t) => /Queen out early|Same piece twice|side pawn|f-pawn|King moves|Rooks join/.test(t))).length;
+    const score = [s.developed === 4, s.castled, s.centre >= 1, hung === 0, missed === 0, habits <= 1].filter(Boolean).length;
+    api('/activity', { kind: 'principles' }).catch(() => {});
+    say(
+      h('div.prompt', chess.isCheckmate() ? (chess.turn() === color ? 'Checkmated. Let\'s look at why.' : 'Checkmate! You won.') : `Done: ${score} of 6`),
+      h('ul', { style: 'margin:0;padding-left:1.2em' },
+        h('li', `${s.developed === 4 ? '✓' : '✗'} Knights and bishops developed: ${s.developed} of 4`),
+        h('li', `${s.castled ? '✓' : '✗'} ${s.castled ? 'Castled' : 'Not castled yet'}`),
+        h('li', `${s.centre ? '✓' : '✗'} Centre pawns: ${s.centre}`),
+        h('li', `${hung ? '✗' : '✓'} Pieces left hanging: ${hung}`),
+        h('li', `${missed ? '✗' : '✓'} Free material you didn't take: ${missed}`),
+        h('li', `${habits <= 1 ? '✓' : '✗'} Wasted moves (early queen, same piece twice, side pawns): ${habits}`)),
+      h('p', score >= 5 ? 'That\'s how to start a game. Do it again with the other colour.' : 'Play it again and aim for all six. The opening is where good habits save the most games.'),
+      h('div.row', h('button.btn.primary', { type: 'button', onclick: start }, 'Play again'), h('a.btn', { href: '#/' }, 'Back to Today')));
+  }
+
+  return () => { over = true; engine?.quit(); };
 }
 
 /** Play out a key position against full-strength Stockfish until the goal is reached. */

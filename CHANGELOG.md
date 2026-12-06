@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.0
+
+Understanding over memorising:
+
+- **Think first**: before you move in a puzzle, say what your opponent is threatening. GM finds the real threat with
+  Stockfish (as if you could pass) and shows the line if you ignored it. On by default below 1800; a chip in Train
+  turns it off.
+- **Why it works**: after each puzzle, the reason in plain words: mate, a free piece, a fork, saving your piece,
+  stopping their threat, material won by the end of the line.
+- **Same idea, new position**: a puzzle you missed is preceded, once, by a fresh Lichess puzzle with the same idea.
+- **Opening principles game** for beginners, with a comment on every move and a score at the end. It replaces the
+  daily opening line on Today for beginners.
+- **Why questions** in opening drills: a few of your moves ask for the idea behind them. At Beginner level, any
+  principled move that hangs nothing is accepted, and GM shows the line's move after.
+
 ## 0.2.0
 
 - **Today** is the new home page: a ten-minute routine (fix your last game, puzzles, a timed drill, one opening

@@ -315,3 +315,6 @@ tr.me td { font-weight: 600; }
 .chips-label { font-size: .8rem; color: var(--text-2); align-self: center; flex: none; }
 .marker { stroke: var(--accent); stroke-dasharray: 4 4; stroke-width: 1.5; }
 .marker-label { fill: var(--accent); font-size: 11px; }
+.btn.choice { width: 100%; text-align: left; justify-content: flex-start; white-space: normal; font-weight: 500; }
+.btn.choice.right { border-color: var(--good); color: var(--good); }
+.btn.choice.wrong { border-color: var(--blunder); color: var(--blunder); }
