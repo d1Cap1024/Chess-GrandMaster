@@ -1,9 +1,9 @@
 // Local web server: JSON API + static frontend. Run with `npm start`.
 import { createServer } from 'node:http';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import { readFile, readdir, stat } from 'node:fs/promises';
-import { availableParallelism } from 'node:os';
-import { extname, join, normalize, resolve, sep } from 'node:path';
+import { readFile, readdir, stat, mkdtemp, rm } from 'node:fs/promises';
+import { availableParallelism, tmpdir } from 'node:os';
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Chess } from 'chess.js';
 import { openDb } from './db.js';
@@ -18,13 +18,18 @@ import { openingNode } from './openings.js';
 import { scoreToCp, moverWin } from './evaluate.js';
 import { ALL_LESSON_IDS } from '../public/js/curriculum.js';
 import { downloadPuzzleSample, toTrainPuzzle, TAG_THEMES } from './publicPuzzles.js';
+import { todayReport, streak, dayKey } from './today.js';
+import { vapidKeys, sendPush, isPushEndpoint } from './push.js';
+import { copyDatabase, dailyBackup, gamesPgn, puzzlesPgn } from './backup.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const PORT = Number(process.env.PORT ?? 5177);
 const HOST = process.env.HOST ?? '127.0.0.1';
 const WORKERS = Number(process.env.GM_WORKERS ?? Math.max(1, Math.min(8, availableParallelism() - 2)));
 
-const store = openDb(process.env.GM_DB ?? join(ROOT, 'data', 'gm.sqlite'));
+const DB_PATH = process.env.GM_DB ?? join(ROOT, 'data', 'gm.sqlite');
+const store = openDb(DB_PATH);
+const BACKUPS = Number(process.env.GM_BACKUPS ?? 7); // daily copies kept in data/backups; 0 turns them off
 let pool = null;
 let checker = null; // dedicated engine for interactive puzzle checks
 
@@ -91,6 +96,13 @@ function currentRating(u) {
 
 function httpError(status, message) { return Object.assign(new Error(message), { status }); }
 
+/** A file download instead of JSON. */
+class Download {
+  constructor(body, type, filename) { Object.assign(this, { body, type, filename }); }
+}
+const fileStamp = () => dayKey(Date.now()); // local date, like the backups
+const safeName = (u) => u.replace(/[^a-z0-9_-]+/gi, '-');
+
 const routes = [];
 const route = (method, pattern, handler) => routes.push({ method, pattern, handler });
 
@@ -114,7 +126,23 @@ route('GET', /^\/api\/state$/, async (_, __, ___, u, req) => {
     games: u ? store.get(`SELECT COUNT(*) AS total, SUM(analyzed_at IS NOT NULL) AS analyzed FROM games WHERE username = ?`, u) : null,
     rating: u ? currentRating(u) : null,
     publicPuzzles: { total: store.publicCount() },
+    lan: !!req.gmLan, // full backups are only offered on this computer and the tailnet, not to the whole Wi-Fi
+    backups: DB_PATH !== ':memory:' && BACKUPS ? { keep: BACKUPS, dir: join(dirname(DB_PATH), 'backups') } : null,
   };
+});
+
+route('GET', /^\/api\/today$/, (_, __, ___, u) => todayReport(store, need(u), { rating: currentRating(u) }));
+
+// Games against the coach happen in the browser; they still count toward the streak.
+route('POST', /^\/api\/activity$/, (_, body, __, user) => {
+  if (!['play'].includes(body.kind)) throw httpError(400, 'Unknown activity');
+  store.logActivity(need(user), body.kind);
+  return { ok: true };
+});
+
+route('POST', /^\/api\/profiles\/share$/, (_, body, __, user) => {
+  store.setShareStats(need(user), !!body.share);
+  return { ok: true };
 });
 
 /** Fetch a player's recent games from their site, then analyse the new ones. Runs inside the current job. */
@@ -225,19 +253,27 @@ route('GET', /^\/api\/games\/([^/]+)$/, (m, _, __, u) => {
 });
 
 route('GET', /^\/api\/puzzles\/next$/, (_, __, query, u) => {
-  const filter = { phase: query.get('phase'), tag: query.get('tag'), opening: query.get('opening') };
-  const own = store.nextPuzzle(need(u), { filter });
+  need(u);
   const counts = store.puzzleCounts(u);
-  if (own || filter.phase || filter.opening) return { puzzle: own, counts };
+  const publicInstalled = store.publicCount() > 0;
+  // a little above your rating; Lichess puzzle ratings run higher than game ratings at the bottom
+  const rating = (currentRating(u) ?? 1000) + 300;
+  const theme = query.get('theme');
+  if (theme) { // practising one Lichess theme
+    if (!/^[A-Za-z0-9]{2,40}$/.test(theme)) throw httpError(400, 'Unknown theme');
+    const row = publicInstalled ? store.nextPublic(u, { rating, themes: [theme], strict: true }) : null;
+    return { puzzle: row ? toTrainPuzzle(row) : null, counts, publicInstalled };
+  }
+  const filter = { phase: query.get('phase'), tag: query.get('tag'), opening: query.get('opening'), game: query.get('game'), drill: query.get('drill') };
+  const own = store.nextPuzzle(u, { filter });
+  if (own || filter.phase || filter.opening || filter.game || filter.drill) return { puzzle: own, counts, publicInstalled };
   // Nothing of your own due: a Lichess puzzle that trains your most common mistakes.
   const tags = filter.tag ? [filter.tag] : store.all(`SELECT t.value AS tag, COUNT(*) AS n
     FROM puzzles p JOIN games g ON g.id = p.game_id, json_each(p.tags) t WHERE g.username = ?
     GROUP BY t.value ORDER BY n DESC LIMIT 3`, u).map((r) => r.tag);
   const themes = [...new Set(tags.flatMap((t) => TAG_THEMES[t] ?? []))];
-  // a little above your rating; Lichess puzzle ratings run higher than game ratings at the bottom
-  const rating = (currentRating(u) ?? 1000) + 300;
-  const row = store.publicCount() ? store.nextPublic(u, { rating, themes }) : null;
-  return { puzzle: row ? toTrainPuzzle(row) : null, counts, publicInstalled: store.publicCount() > 0 };
+  const row = publicInstalled ? store.nextPublic(u, { rating, themes }) : null;
+  return { puzzle: row ? toTrainPuzzle(row) : null, counts, publicInstalled };
 });
 
 route('POST', /^\/api\/public\/([\w-]+)\/attempt$/, async (m, body, _, user) => {
@@ -254,7 +290,7 @@ route('POST', /^\/api\/public\/([\w-]+)\/attempt$/, async (m, body, _, user) => 
   }
   if (body.retry) return verdict;
   const next = schedule(row, verdict.correct);
-  store.recordPublicAttempt(u, row.id, { correct: verdict.correct, ms: body.ms, schedule: next });
+  store.recordPublicAttempt(u, row.id, { correct: verdict.correct, ms: body.ms, schedule: next, mode: attemptMode(body) });
   return { ...verdict, schedule: next };
 });
 
@@ -299,7 +335,9 @@ route('GET', /^\/api\/puzzles\/(\d+)$/, (m, _, __, u) => {
   return p;
 });
 
-/** Is `uci` a good answer to puzzle `p`? Unknown moves are checked with the engine. */
+/** How a puzzle was tried: against a fixed clock ('timed'), in the time-trouble drill ('clock'), or normally. */
+const attemptMode = (body) => (['timed', 'clock'].includes(body.mode) ? body.mode : null);
+
 /** The opponent's reply `uci` in `fen`, described for feedback. */
 function describeReply(fen, uci) {
   if (!uci) return null;
@@ -310,6 +348,7 @@ function describeReply(fen, uci) {
   } catch { return null; }
 }
 
+/** Is `uci` a good answer to puzzle `p`? Unknown moves are checked with the engine. */
 async function judgeMove(p, uci) {
   if (p.solutions.includes(uci)) return { correct: true, how: 'solution' };
   const chess = new Chess(p.fen);
@@ -339,7 +378,7 @@ route('POST', /^\/api\/puzzles\/(\d+)\/attempt$/, async (m, body, _, u) => {
   // Retries after a miss are judged but not recorded: the first try decides the schedule.
   if (body.retry) return verdict;
   const next = schedule(p, verdict.correct);
-  store.recordAttempt(p.id, { correct: verdict.correct, ms: body.ms, moveUci: uci, schedule: next });
+  store.recordAttempt(p.id, { correct: verdict.correct, ms: body.ms, moveUci: uci, schedule: next, mode: attemptMode(body) });
   return { ...verdict, schedule: next, counts: store.puzzleCounts(u) };
 });
 
@@ -354,6 +393,7 @@ route('POST', /^\/api\/lessons\/([\w-]+)$/, (m, body, _, user) => {
   const result = String(body.result);
   const prev = store.lessonProgress(u)[id] ?? {};
   const now = Date.now();
+  store.logActivity(u, 'lesson', now);
   if (result === 'learned') {
     // walked through once: drill it from memory in 10 minutes
     return store.saveLesson(u, id, { result, schedule: { dueAt: now + 10 * 60_000, intervalDays: 0, ease: prev.ease ?? 2.5, reps: prev.reps ?? 0, lapses: prev.lapses ?? 0 } });
@@ -371,6 +411,109 @@ route('GET', /^\/api\/openings$/, (_, __, query, u) => {
   const line = (query.get('line') ?? '').split(' ').filter(Boolean);
   return openingNode(store, need(u), color, line);
 });
+
+// ---- daily reminders (web push) ----
+let keys = null;
+const pushKeys = () => (keys ??= vapidKeys(store));
+
+route('GET', /^\/api\/push\/key$/, () => ({ publicKey: pushKeys().publicKey }));
+
+function subscription(body) {
+  const sub = body.subscription ?? {};
+  const out = { endpoint: String(sub.endpoint ?? ''), p256dh: String(sub.keys?.p256dh ?? ''), auth: String(sub.keys?.auth ?? '') };
+  if (!isPushEndpoint(out.endpoint) || !out.p256dh || !out.auth) throw httpError(400, 'This browser gave GM a push address it does not recognise');
+  return out;
+}
+
+route('POST', /^\/api\/push\/subscribe$/, (_, body, __, user) => {
+  const u = need(user);
+  const hour = Math.max(0, Math.min(23, Math.round(Number(body.hour ?? 19))));
+  const now = Date.now();
+  // turned on after today's reminder time: start tomorrow rather than buzzing straight away
+  store.savePushSub(u, { ...subscription(body), hour, lastSentDay: new Date(now).getHours() >= hour ? dayKey(now) : null });
+  return { ok: true, hour };
+});
+
+route('POST', /^\/api\/push\/status$/, (_, body, __, user) => {
+  const s = store.pushSub(String(body.endpoint ?? ''));
+  return s ? { on: true, hour: s.hour, mine: s.username === user, username: s.username } : { on: false };
+});
+
+route('POST', /^\/api\/push\/unsubscribe$/, (_, body) => {
+  store.deletePushSub(String(body.endpoint ?? ''));
+  return { ok: true };
+});
+
+route('POST', /^\/api\/push\/test$/, async (_, body, __, user) => {
+  const u = need(user);
+  const s = store.pushSub(String(body.endpoint ?? ''));
+  if (!s || s.username !== u) throw httpError(404, 'Reminders are not on for this device');
+  const status = await sendPush(s, reminderMessage(u), pushKeys());
+  if (status >= 400) throw httpError(502, `The push service refused the message (${status})`);
+  return { ok: true };
+});
+
+function reminderMessage(u, now = Date.now()) {
+  const st = streak(store, u, now);
+  const c = store.puzzleCounts(u, now);
+  const own = (c.due ?? 0) + (c.fresh ?? 0);
+  const parts = [];
+  if (own) parts.push(`${own} puzzle${own === 1 ? '' : 's'} from your games`);
+  else if (store.publicCount()) parts.push('fresh puzzles picked for your weak spots');
+  return {
+    title: st.current ? `Keep your ${st.current}-day streak going` : 'Ten minutes of chess training?',
+    body: `${parts.length ? `${parts.join(' and ')} ${own === 1 ? 'is' : 'are'} waiting.` : 'Your routine is waiting.'} Ten minutes is enough.`,
+    url: '/#/',
+    tag: 'gm-daily',
+  };
+}
+
+/** Once a day after each device's chosen hour, remind players who haven't trained yet today. */
+function remindDue(now = Date.now()) {
+  const hour = new Date(now).getHours();
+  const day = dayKey(now);
+  for (const s of store.pushSubs()) {
+    if (hour < s.hour || s.last_sent_day === day) continue;
+    store.markReminded(s.endpoint, day); // at most one try a day, even if the push service is down
+    if (!store.hasProfile(s.username)) { store.deletePushSub(s.endpoint); continue; }
+    if (streak(store, s.username, now).today) continue; // already trained today
+    sendPush(s, reminderMessage(s.username, now), pushKeys())
+      .then((status) => {
+        if (status === 404 || status === 410) store.deletePushSub(s.endpoint); // the device unsubscribed
+        else if (status >= 400) console.error(`push reminder for ${s.username} failed: ${status}`);
+      })
+      .catch((e) => console.error('push reminder failed:', e.message));
+  }
+}
+setInterval(remindDue, 5 * 60_000).unref();
+
+// ---- backups and exports ----
+function backupDue() {
+  if (DB_PATH === ':memory:' || !BACKUPS) return;
+  try {
+    const made = dailyBackup(store, join(dirname(DB_PATH), 'backups'), { keep: BACKUPS });
+    if (made) console.log(`backup written: ${made}`);
+  } catch (e) { console.error('daily backup failed:', e.message); }
+}
+setTimeout(backupDue, 30_000).unref();
+setInterval(backupDue, 3_600_000).unref();
+
+// The whole database: every player's data, so not offered to the whole home network.
+route('GET', /^\/api\/backup$/, async (_, __, ___, ____, req) => {
+  if (req.gmLan) throw httpError(403, 'Full backups can only be downloaded on this computer or over Tailscale');
+  const dir = await mkdtemp(join(tmpdir(), 'gm-backup-'));
+  try {
+    const file = join(dir, 'gm.sqlite');
+    copyDatabase(store, file);
+    return new Download(await readFile(file), 'application/vnd.sqlite3', `gm-backup-${fileStamp()}.sqlite`);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+route('GET', /^\/api\/export\/games\.pgn$/, (_, __, ___, u) =>
+  new Download(gamesPgn(store, need(u)), 'application/x-chess-pgn', `gm-games-${safeName(u)}-${fileStamp()}.pgn`));
+
+route('GET', /^\/api\/export\/puzzles\.pgn$/, (_, __, ___, u) =>
+  new Download(puzzlesPgn(store, need(u)), 'application/x-chess-pgn', `gm-puzzles-${safeName(u)}-${fileStamp()}.pgn`));
 
 // ---- static files ----
 
@@ -424,6 +567,11 @@ async function handle(req, res) {
       }
       const body = req.method === 'POST' ? await readBody(req) : {};
       const data = await r.handler(url.pathname.match(r.pattern), body, url.searchParams, playerOf(req), req);
+      if (data instanceof Download) {
+        res.writeHead(200, { 'Content-Type': data.type, 'Content-Disposition': `attachment; filename="${data.filename}"`, 'Cache-Control': 'no-store' });
+        res.end(data.body);
+        return;
+      }
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(data));
       return;
@@ -439,10 +587,10 @@ async function handle(req, res) {
 
 const server = createServer(handle);
 server.listen(PORT, HOST, () => console.log(`GM running at http://${HOST}:${PORT}`));
-// Optional: also open GM to the local network (e.g. home Wi-Fi) on its own port. No login: anyone on
-// that network can use it.
+// Optional: also open GM to the local network (e.g. home Wi-Fi) on its own port. Anyone on that network
+// can open it; profiles with a PIN still need it.
 const LAN_PORT = Number(process.env.LAN_PORT ?? 0);
-if (LAN_PORT) createServer(handle).listen(LAN_PORT, '0.0.0.0', () => console.log(`GM open to the local network on port ${LAN_PORT}`));
+if (LAN_PORT) createServer((req, res) => { req.gmLan = true; return handle(req, res); }).listen(LAN_PORT, '0.0.0.0', () => console.log(`GM open to the local network on port ${LAN_PORT}`));
 
 function shutdown() {
   pool?.close();

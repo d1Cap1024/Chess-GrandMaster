@@ -3,7 +3,8 @@ import { api, currentPlayer, setPlayer, playerLabel } from './api.js';
 import { h, mount } from './dom.js';
 
 const VIEWS = {
-  '': () => import('./views/insights.js'),
+  '': () => import('./views/today.js'),
+  insights: () => import('./views/insights.js'),
   train: () => import('./views/train.js'),
   games: () => import('./views/games.js'),
   game: () => import('./views/review.js'),

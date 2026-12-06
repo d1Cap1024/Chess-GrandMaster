@@ -1,4 +1,5 @@
 // Play Stockfish at a chosen strength while a full-strength coach watches your moves (and your clock).
+import { api } from '../api.js';
 import { h, mount, pct, SYMBOL } from '../dom.js';
 import { createBoard, arrow, Chess } from '../board.js';
 import { winPercent, classify } from '../eval.js';
@@ -107,6 +108,7 @@ export async function render(main, { state } = {}) {
       flagged = true;
       stopClock();
       gameId++;
+      api('/activity', { kind: 'play' }).catch(() => {});
       board.show(chess.fen(), { lastMove: lastUci() });
       say(h('div.prompt.cls.blunder', 'Time\'s up — you lost on time.'),
         h('p', 'Next time: play your opening moves fast, take a real think only when something changed (a capture, a check, a threat), and when ahead, trade pieces and simplify.'),
@@ -247,6 +249,7 @@ export async function render(main, { state } = {}) {
   function over() {
     if (!chess.isGameOver()) return false;
     stopClock();
+    api('/activity', { kind: 'play' }).catch(() => {}); // counts toward the streak (needs a player)
     board.show(chess.fen(), { lastMove: lastUci() });
     const text = chess.isCheckmate()
       ? (chess.turn() === userColor ? 'Checkmate. You lost this one.' : 'Checkmate. You won!')

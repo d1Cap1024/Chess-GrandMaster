@@ -56,6 +56,12 @@ CREATE TABLE IF NOT EXISTS attempts (
   id INTEGER PRIMARY KEY AUTOINCREMENT, puzzle_id INT NOT NULL, at INT NOT NULL,
   correct INT NOT NULL, ms INT, move_uci TEXT
 );
+CREATE TABLE IF NOT EXISTS activity (username TEXT NOT NULL, at INT NOT NULL, kind TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS activity_user_time ON activity (username, at);
+CREATE TABLE IF NOT EXISTS push_subs (
+  endpoint TEXT PRIMARY KEY, username TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
+  hour INT NOT NULL DEFAULT 19, created_at INT, last_sent_day TEXT
+);
 `;
 
 export function openDb(path) {
@@ -87,9 +93,15 @@ function migrate(db) {
     db.exec('DROP TABLE lessons_old; COMMIT');
   }
   // profiles gained a site (Chess.com or Lichess), a PIN and a sync time
-  for (const [col, type] of [['site', "TEXT DEFAULT 'chesscom'"], ['handle', 'TEXT'], ['pin_hash', 'TEXT'], ['last_sync_at', 'INT']]) {
-    if (!db.prepare('SELECT 1 FROM pragma_table_info(\'profiles\') WHERE name = ?').get(col)) db.exec(`ALTER TABLE profiles ADD COLUMN ${col} ${type}`);
+  // and later a choice to appear in the weekly comparison; attempts record how they were made (timed, drill)
+  const addColumn = (table, col, type) => {
+    if (!db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
+  };
+  for (const [col, type] of [['site', "TEXT DEFAULT 'chesscom'"], ['handle', 'TEXT'], ['pin_hash', 'TEXT'], ['last_sync_at', 'INT'], ['share_stats', 'INT DEFAULT 1']]) {
+    addColumn('profiles', col, type);
   }
+  addColumn('attempts', 'mode', 'TEXT');
+  addColumn('public_attempts', 'mode', 'TEXT');
   // everyone with games, plus the old single player, has a profile
   const now = Date.now();
   if (owner) db.prepare('INSERT OR IGNORE INTO profiles (username, created_at) VALUES (?, ?)').run(owner, now);
@@ -209,7 +221,12 @@ export class Store {
   }
 
   getPuzzle(id) {
-    return puzzleRow(this.db.prepare(`SELECT p.*, g.username AS owner, g.url AS game_url, g.opening, g.white, g.black, g.time_class
+    // clock_before: what the player had left when they had to find this move (their clock after the
+    // previous move, plus the increment), for the time-trouble drill
+    return puzzleRow(this.db.prepare(`SELECT p.*, g.username AS owner, g.url AS game_url, g.opening, g.white, g.black, g.time_class,
+        g.base_seconds, g.increment,
+        CASE WHEN p.ply < 2 THEN g.base_seconds ELSE (SELECT m.clock + COALESCE(g.increment, 0) FROM moves m
+          WHERE m.game_id = p.game_id AND m.ply = p.ply - 2) END AS clock_before
       FROM puzzles p JOIN games g ON g.id = p.game_id WHERE p.id = ?`).get(id));
   }
 
@@ -238,6 +255,8 @@ export class Store {
    * Next puzzle to drill. Order: spaced reviews that are due, then puzzles you missed recently
    * (once they're due again), then new ones (newest games first). A puzzle you tried in the last
    * few attempts is held back so the same one doesn't keep coming round.
+   * filter: phase, tag, opening, game (one game's puzzles), drill: 'clock' (positions with clock data,
+   * the ones you reached short of time first).
    */
   nextPuzzle(username, { now = Date.now(), filter = {}, spacing = 6 } = {}) {
     const where = ['g.username = ?', 'p.due_at <= ?'];
@@ -245,11 +264,14 @@ export class Store {
     if (filter.phase) { where.push('p.phase = ?'); args.push(filter.phase); }
     if (filter.tag) { where.push('EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value = ?)'); args.push(filter.tag); }
     if (filter.opening) { where.push('g.opening_family = ?'); args.push(filter.opening); }
+    if (filter.game) { where.push('p.game_id = ?'); args.push(filter.game); }
+    if (filter.drill === 'clock') where.push('p.clock_bucket IS NOT NULL');
+    const first = filter.drill === 'clock' ? "CASE WHEN p.clock_bucket IN ('low', 'time-trouble') THEN 0 ELSE 1 END," : '';
     const pick = (holdBack) => this.db.prepare(`SELECT p.id FROM puzzles p JOIN games g ON g.id = p.game_id
       WHERE ${where.join(' AND ')}
         AND p.id NOT IN (SELECT a.puzzle_id FROM attempts a JOIN puzzles p2 ON p2.id = a.puzzle_id
           JOIN games g2 ON g2.id = p2.game_id WHERE g2.username = g.username ORDER BY a.id DESC LIMIT ?)
-      ORDER BY CASE WHEN p.reps = 0 THEN 2 WHEN p.interval_days >= 1 THEN 0 ELSE 1 END,
+      ORDER BY ${first} CASE WHEN p.reps = 0 THEN 2 WHEN p.interval_days >= 1 THEN 0 ELSE 1 END,
         CASE WHEN p.reps = 0 THEN 0 ELSE p.due_at END, g.end_time DESC, p.ply LIMIT 1`).get(...args, holdBack);
     // with only a few puzzles left, relax the spacing, but never repeat the one just tried if there's another
     const row = pick(spacing) ?? pick(1) ?? pick(0);
@@ -265,10 +287,10 @@ export class Store {
       FROM puzzles p JOIN games g ON g.id = p.game_id WHERE g.username = ?`).get(now, username);
   }
 
-  recordAttempt(puzzleId, { correct, ms, moveUci, schedule, now = Date.now() }) {
+  recordAttempt(puzzleId, { correct, ms, moveUci, schedule, mode = null, now = Date.now() }) {
     this.tx(() => {
-      this.db.prepare('INSERT INTO attempts (puzzle_id, at, correct, ms, move_uci) VALUES (?,?,?,?,?)')
-        .run(puzzleId, now, correct ? 1 : 0, ms ?? null, moveUci ?? null);
+      this.db.prepare('INSERT INTO attempts (puzzle_id, at, correct, ms, move_uci, mode) VALUES (?,?,?,?,?,?)')
+        .run(puzzleId, now, correct ? 1 : 0, ms ?? null, moveUci ?? null, mode);
       this.db.prepare(`UPDATE puzzles SET due_at = ?, interval_days = ?, ease = ?, reps = ?, lapses = ?, last_result = ?
         WHERE id = ?`).run(schedule.dueAt, schedule.intervalDays, schedule.ease, schedule.reps, schedule.lapses,
         correct ? 'pass' : 'fail', puzzleId);
@@ -277,9 +299,9 @@ export class Store {
 
   /** Everyone who uses this GM (no secrets: `pin` only says whether one is set). */
   profiles() {
-    return this.db.prepare(`SELECT p.username, p.site, p.handle, p.pin_hash IS NOT NULL AS pin, p.last_sync_at,
+    return this.db.prepare(`SELECT p.username, p.site, p.handle, p.pin_hash IS NOT NULL AS pin, p.last_sync_at, p.share_stats,
         (SELECT COUNT(*) FROM games g WHERE g.username = p.username) AS games
-      FROM profiles p ORDER BY p.created_at, p.rowid`).all().map((p) => ({ ...p, pin: !!p.pin }));
+      FROM profiles p ORDER BY p.created_at, p.rowid`).all().map((p) => ({ ...p, pin: !!p.pin, share_stats: p.share_stats !== 0 }));
   }
   profile(username) { return this.db.prepare('SELECT * FROM profiles WHERE username = ?').get(username) ?? null; }
   hasProfile(username) { return !!this.profile(username); }
@@ -300,6 +322,23 @@ export class Store {
     return !!this.db.prepare('SELECT 1 FROM sessions WHERE token_hash = ? AND username = ?').get(tokenHash, username);
   }
   markSynced(username, at = Date.now()) { this.db.prepare('UPDATE profiles SET last_sync_at = ? WHERE username = ?').run(at, username); }
+  setShareStats(username, share) { this.db.prepare('UPDATE profiles SET share_stats = ? WHERE username = ?').run(share ? 1 : 0, username); }
+
+  /** Training that leaves no other trace (lessons, games against the coach), for streaks. */
+  logActivity(username, kind, at = Date.now()) {
+    this.db.prepare('INSERT INTO activity (username, at, kind) VALUES (?, ?, ?)').run(username, at, kind);
+  }
+
+  // ---- daily reminders (web push) ----
+  savePushSub(username, { endpoint, p256dh, auth, hour, lastSentDay = null }) {
+    this.db.prepare(`INSERT INTO push_subs (endpoint, username, p256dh, auth, hour, created_at, last_sent_day) VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(endpoint) DO UPDATE SET username = excluded.username, p256dh = excluded.p256dh, auth = excluded.auth,
+      hour = excluded.hour, last_sent_day = excluded.last_sent_day`).run(endpoint, username, p256dh, auth, hour, Date.now(), lastSentDay);
+  }
+  pushSub(endpoint) { return this.db.prepare('SELECT * FROM push_subs WHERE endpoint = ?').get(endpoint) ?? null; }
+  pushSubs() { return this.db.prepare('SELECT * FROM push_subs').all(); }
+  deletePushSub(endpoint) { this.db.prepare('DELETE FROM push_subs WHERE endpoint = ?').run(endpoint); }
+  markReminded(endpoint, day) { this.db.prepare('UPDATE push_subs SET last_sent_day = ? WHERE endpoint = ?').run(day, endpoint); }
 
   lessonProgress(username) {
     return Object.fromEntries(this.db.prepare('SELECT * FROM lessons WHERE username = ?').all(username).map((r) => [r.id, r]));
@@ -339,27 +378,30 @@ export class Store {
    * Next Lichess puzzle: a due review first, else a new one near `rating`, preferring `themes`
    * (whatever your own games say you need). Recently tried puzzles are held back.
    */
-  nextPublic(username, { rating, themes = [], now = Date.now() } = {}) {
+  nextPublic(username, { rating, themes = [], strict = false, now = Date.now() } = {}) {
     const recent = `SELECT puzzle_id FROM public_attempts WHERE username = ? ORDER BY id DESC LIMIT 6`;
+    // strict: only these themes (practising one theme), reviews included
+    const only = strict && themes.length ? `AND (${themes.map(() => "(' ' || q.themes || ' ') LIKE ?").join(' OR ')})` : '';
+    const onlyArgs = only ? themes.map((t) => `% ${t} %`) : [];
     const due = this.db.prepare(`SELECT q.id FROM public_progress pr JOIN public_puzzles q ON q.id = pr.puzzle_id
-      WHERE pr.username = ? AND pr.due_at <= ? AND q.id NOT IN (${recent}) ORDER BY pr.due_at LIMIT 1`).get(username, now, username);
+      WHERE pr.username = ? AND pr.due_at <= ? AND q.id NOT IN (${recent}) ${only} ORDER BY pr.due_at LIMIT 1`).get(username, now, username, ...onlyArgs);
     if (due) return this.getPublic(username, due.id);
     const fresh = (lo, hi, theme) => this.db.prepare(`SELECT q.id FROM public_puzzles q
       WHERE q.rating BETWEEN ? AND ? ${theme ? 'AND (\' \' || q.themes || \' \') LIKE ?' : ''}
         AND NOT EXISTS (SELECT 1 FROM public_progress pr WHERE pr.username = ? AND pr.puzzle_id = q.id)
       ORDER BY random() LIMIT 1`).get(...[lo, hi, ...(theme ? [`% ${theme} %`] : []), username]);
     const target = Math.max(500, Math.min(2800, rating ?? 1200));
-    for (const theme of [...themes, null]) {
-      const row = fresh(target - 200, target + 200, theme) ?? fresh(target - 500, target + 500, theme);
+    for (const theme of strict ? themes : [...themes, null]) {
+      const row = fresh(target - 200, target + 200, theme) ?? fresh(target - 500, target + 500, theme) ?? (strict ? fresh(0, 9999, theme) : null);
       if (row) return this.getPublic(username, row.id);
     }
     return null;
   }
 
-  recordPublicAttempt(username, id, { correct, ms, schedule, now = Date.now() }) {
+  recordPublicAttempt(username, id, { correct, ms, schedule, mode = null, now = Date.now() }) {
     this.tx(() => {
-      this.db.prepare('INSERT INTO public_attempts (username, puzzle_id, at, correct, ms) VALUES (?,?,?,?,?)')
-        .run(username, id, now, correct ? 1 : 0, ms ?? null);
+      this.db.prepare('INSERT INTO public_attempts (username, puzzle_id, at, correct, ms, mode) VALUES (?,?,?,?,?,?)')
+        .run(username, id, now, correct ? 1 : 0, ms ?? null, mode);
       this.db.prepare(`INSERT INTO public_progress (username, puzzle_id, due_at, interval_days, ease, reps, lapses, last_result)
         VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(username, puzzle_id) DO UPDATE SET due_at = excluded.due_at,
         interval_days = excluded.interval_days, ease = excluded.ease, reps = excluded.reps, lapses = excluded.lapses,

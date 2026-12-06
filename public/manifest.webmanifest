@@ -2,7 +2,7 @@
   "name": "GM — chess trainer",
   "short_name": "GM",
   "description": "Train on your own chess mistakes.",
-  "start_url": "/#/train",
+  "start_url": "/#/",
   "scope": "/",
   "display": "standalone",
   "background_color": "#141414",

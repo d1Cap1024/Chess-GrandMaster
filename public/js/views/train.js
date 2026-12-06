@@ -1,5 +1,6 @@
 // Drill puzzles built from your own mistakes (and, when none are due, Lichess puzzles that train the
-// same weaknesses) on a spaced-repetition schedule. Timed mode adds a per-puzzle clock.
+// same weaknesses) on a spaced-repetition schedule. Timed mode adds a per-puzzle clock; the time-trouble
+// drill sets that clock from what you really had left in the game; themes practise one Lichess motif.
 import { api } from '../api.js';
 import { h, mount, moveNumber, colorName, pct, SYMBOL, TAG_LABEL, CLOCK_LABEL } from '../dom.js';
 import { createBoard, linePlayer, arrow, Chess } from '../board.js';
@@ -7,6 +8,24 @@ import { consequence, clue } from '../explain.js';
 
 const PHASES = ['opening', 'middlegame', 'endgame'];
 const TIMES = [15, 30, 60];
+// Lichess puzzle themes worth practising on their own
+export const THEMES = {
+  fork: 'Fork', pin: 'Pin', skewer: 'Skewer', discoveredAttack: 'Discovered attack', doubleCheck: 'Double check',
+  hangingPiece: 'Hanging piece', trappedPiece: 'Trapped piece', capturingDefender: 'Remove the defender',
+  deflection: 'Deflection', attraction: 'Attraction', intermezzo: 'In-between move', sacrifice: 'Sacrifice',
+  quietMove: 'Quiet move', defensiveMove: 'Defence', mateIn1: 'Mate in 1', mateIn2: 'Mate in 2', mateIn3: 'Mate in 3',
+  backRankMate: 'Back-rank mate', smotheredMate: 'Smothered mate', promotion: 'Promotion',
+  rookEndgame: 'Rook endgame', pawnEndgame: 'Pawn endgame',
+};
+// Filters that can't be combined: Lichess themes have no phase, game or clock; the drill has its own clock.
+const CLEARS = {
+  theme: ['phase', 'tag', 'opening', 'game', 'drill'],
+  phase: ['theme'], tag: ['theme'], opening: ['theme'], game: ['theme'],
+  drill: ['theme', 'timed'], timed: ['drill'],
+};
+const MOVES_TO_GO = 20; // a rule of thumb for how many moves your remaining time must last
+const fmtClock = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+const themeLabel = (t) => THEMES[t] ?? t.replace(/([A-Z])/g, ' $1').toLowerCase();
 const session = { solved: 0, tried: 0 };
 
 function when(ms) {
@@ -23,29 +42,46 @@ function plyOf(fen) {
   return (Number(full) - 1) * 2 + (turn === 'b' ? 1 : 0);
 }
 
+function chip(params, key, value, label) {
+  const p = new URLSearchParams(params);
+  const on = p.get(key) === value;
+  if (on) p.delete(key);
+  else { p.set(key, value); for (const k of CLEARS[key] ?? []) p.delete(k); }
+  return h(`a.chip${on ? '.on' : ''}`, { href: `#/train${p.size ? '?' + p : ''}` }, label);
+}
+
 function filterChips(params) {
-  const link = (key, value, label) => {
-    const p = new URLSearchParams(params);
-    const on = p.get(key) === value;
-    if (on) p.delete(key); else p.set(key, value);
-    return h(`a.chip${on ? '.on' : ''}`, { href: `#/train${p.size ? '?' + p : ''}` }, label);
-  };
   const chips = [
-    ...TIMES.map((t) => link('timed', String(t), `⏱ ${t}s`)),
-    ...PHASES.map((ph) => link('phase', ph, ph[0].toUpperCase() + ph.slice(1))),
-    ...Object.entries(TAG_LABEL).map(([k, v]) => link('tag', k, v)),
+    ...TIMES.map((t) => chip(params, 'timed', String(t), `⏱ ${t}s`)),
+    chip(params, 'drill', 'clock', '⏰ Time-trouble drill'),
+    ...PHASES.map((ph) => chip(params, 'phase', ph, ph[0].toUpperCase() + ph.slice(1))),
+    ...Object.entries(TAG_LABEL).map(([k, v]) => chip(params, 'tag', k, v)),
   ];
-  if (params.get('opening')) chips.unshift(link('opening', params.get('opening'), params.get('opening')));
+  if (params.get('opening')) chips.unshift(chip(params, 'opening', params.get('opening'), params.get('opening')));
+  if (params.get('game')) chips.unshift(chip(params, 'game', params.get('game'), 'From your last game'));
   return h('div.chips.scroll', chips);
+}
+
+/** Practise one Lichess theme (needs the puzzle set from Setup). */
+function themeChips(params, installed) {
+  if (!installed) return null;
+  return h('div.chips.scroll', h('span.chips-label', 'Lichess themes:'),
+    Object.entries(THEMES).map(([k, v]) => chip(params, 'theme', k, v)));
 }
 
 export async function render(main, { params }) {
   const filters = new URLSearchParams(params);
   filters.delete('timed');
   const query = filters.toString();
-  const limit = TIMES.includes(Number(params.get('timed'))) ? Number(params.get('timed')) : 0;
   const { puzzle: p, counts, publicInstalled } = await api(`/puzzles/next${query ? '?' + query : ''}`);
   const isPublic = p?.kind === 'public';
+  const theme = params.get('theme');
+  // the drill: as long as you could afford for one move at the clock you had in the game
+  const drill = params.get('drill') === 'clock' && p && !isPublic && p.clock_before != null;
+  const limit = drill
+    ? Math.round(Math.min(30, Math.max(5, p.clock_before / MOVES_TO_GO + (p.increment ?? 0))))
+    : TIMES.includes(Number(params.get('timed'))) ? Number(params.get('timed')) : 0;
+  const mode = drill ? 'clock' : limit ? 'timed' : undefined;
 
   const header = h('div.row', { style: 'justify-content:space-between' },
     h('h1', { style: 'margin:0' }, 'Train'),
@@ -55,12 +91,15 @@ export async function render(main, { params }) {
       session.tried ? h('span', ` · this session ${session.solved}/${session.tried}`) : null));
 
   if (!p) {
-    const none = !counts?.total;
-    mount(main, h('div.stack', header, filterChips(params), h('div.card.empty.stack',
+    const none = !counts?.total && !theme;
+    const why = theme
+      ? (publicInstalled ? `You've done every ${themeLabel(theme).toLowerCase()} puzzle that's due. Pick another theme or come back later.` : 'Theme practice uses the Lichess puzzle set. Download it in Setup first.')
+      : params.get('drill') ? 'No positions from your games with clock data are due. Games with a clock are analysed automatically; come back after you play more.'
+      : params.get('game') ? 'You\'ve practised every position from this game that\'s due. Missed ones come back in 10 minutes.'
+      : query ? 'Nothing due with this filter. Clear it or come back later.' : 'Nothing is due right now. Play some games and come back: new games are analysed automatically, and reviews reappear on schedule.';
+    mount(main, h('div.stack', header, filterChips(params), themeChips(params, publicInstalled), h('div.card.empty.stack',
       h('h2', none ? 'No puzzles yet' : 'All caught up'),
-      h('p.muted', none
-        ? 'Import and analyse your games; every mistake you made becomes a puzzle here.'
-        : query ? 'Nothing due with this filter. Clear it or come back later.' : 'Nothing is due right now. Play some games and come back: new games are analysed automatically, and reviews reappear on schedule.'),
+      h('p.muted', none ? 'Import and analyse your games; every mistake you made becomes a puzzle here.' : why),
       !publicInstalled && !query ? h('p.muted', 'Want more? Install the Lichess puzzle set in Setup and you\'ll get puzzles matched to your weak spots whenever your own run out.') : null,
       h('div.row',
         h('a.btn.primary', { href: none ? '#/setup' : '#/play' }, none ? 'Set up' : 'Play a training game'),
@@ -92,20 +131,21 @@ export async function render(main, { params }) {
   const stopTimer = () => clearInterval(timer);
 
   const context = isPublic
-    ? h('p.muted.small', `Lichess puzzle · rating ${p.rating}. Picked because it trains what your own games need. Lichess puzzles accept only their move (or any mate in one).`)
-    : h('p.muted.small', `You went wrong here in your ${p.time_class} game against ${p.color === 'w' ? p.black : p.white} (${p.opening}), at move ${moveNumber(p.ply)}`);
+    ? h('p.muted.small', `Lichess puzzle · rating ${p.rating}. ${theme ? `Practising: ${themeLabel(theme).toLowerCase()}.` : 'Picked because it trains what your own games need.'} Lichess puzzles accept only their move (or any mate in one).`)
+    : h('p.muted.small', `You went wrong here in your ${p.time_class} game against ${p.color === 'w' ? p.black : p.white} (${p.opening}), at move ${moveNumber(p.ply)}.`,
+        drill ? ` You had ${fmtClock(p.clock_before)} left${p.increment ? ` (+${p.increment}s a move)` : ''}; to last about ${MOVES_TO_GO} more moves, that's ${limit}s for this one.` : '');
 
-  mount(main, h('div.stack', header, filterChips(params),
-    h('div.prompt.only-sm', `${colorName(p.color)} to move`),
+  mount(main, h('div.stack', header, filterChips(params), themeChips(params, publicInstalled),
+    h('div.prompt.only-sm', `${colorName(p.color)} to move`, drill ? h('span.small.muted', ` · you had ${fmtClock(p.clock_before)} left: ${limit}s`) : null),
     limit ? h('div.row', { style: 'gap:10px' }, h('div.bar-eval', { style: 'flex:1' }, timerBar), timerText) : null,
     h('div.board-layout', board.el, h('div.side',
       h('div.card.stack',
         h('div.prompt', `${colorName(p.color)} to move. Find the best move.`),
         context,
         h('div.chips',
-          isPublic ? (p.themes ?? []).slice(0, 4).map((t) => h('span.badge', t.replace(/([A-Z])/g, ' $1').toLowerCase())) : h('span.badge', p.phase),
+          isPublic ? (p.themes ?? []).slice(0, 4).map((t) => h('span.badge', themeLabel(t).toLowerCase())) : h('span.badge', p.phase),
           p.reps ? h('span.badge', `review #${p.reps + 1}`) : h('span.badge', 'new'),
-          limit ? h('span.badge', `⏱ ${limit}s`) : null),
+          limit ? h('span.badge', `${drill ? '⏰' : '⏱'} ${limit}s`) : null),
         h('div.row',
           limit ? null : h('button.btn', { onclick: hint }, 'Hint'),
           h('button.btn', { onclick: () => answer(null) }, 'Show answer'))),
@@ -129,14 +169,14 @@ export async function render(main, { params }) {
         answered = true;
         stopTimer();
         if (!first) {
-          first = await api(attemptUrl, isPublic ? { giveUp: true, ms } : { uci: p.played_uci, ms });
+          first = await api(attemptUrl, isPublic ? { giveUp: true, ms, mode } : { uci: p.played_uci, ms, mode });
           session.tried++;
         }
         return showResult({ correct: false, gaveUp: true, timedOut, schedule: first.schedule });
       }
       board.show(board.chess.fen(), { lastMove: uci });
       mount(feedback, h('p.muted', `Checking ${san}…`));
-      const result = await api(attemptUrl, { uci, ms, retry: !!first });
+      const result = await api(attemptUrl, { uci, ms, retry: !!first, mode });
       if (answered) return; // the clock ran out while we were checking
       tries++;
       if (!first) {
@@ -187,7 +227,9 @@ export async function render(main, { params }) {
           r.how === 'engine' ? h('p.small.muted', `The engine's top choice was ${best.san[0]}, but ${san} is just as good.`) : null)
       : h('div.feedback.wrong.stack',
           h('div.prompt.cls.blunder', r.timedOut ? `⏱ Time's up. The answer was ${best.san[0]}` : `The answer was ${best.san[0]}`),
-          r.timedOut ? h('p.small', 'In a real game, a decent move in time beats a perfect move too late. Look at checks, captures and threats first; they are usually where the answer is.') : null);
+          r.timedOut ? h('p.small', drill
+            ? 'In the game you\'d have had to move by now. When you\'re short of time, play the first safe move that doesn\'t hang anything: checks, captures and threats first.'
+            : 'In a real game, a decent move in time beats a perfect move too late. Look at checks, captures and threats first; they are usually where the answer is.') : null);
 
     const buttons = h('div.row',
       !r.correct ? h('button.btn', { onclick: retryPuzzle }, '↺ Play it yourself') : null,

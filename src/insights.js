@@ -1,5 +1,6 @@
 // Aggregate what the analysed games say about the player, and turn it into training advice.
 import { repertoireReport, moveLabel } from './repertoire.js';
+import { firstTraining } from './today.js';
 
 const TAG_ADVICE = {
   'allowed-capture': {
@@ -101,6 +102,7 @@ export function computeInsights(store, username) {
     weekly: weekly(store, username),
     accuracy,
     rating,
+    startedTraining: firstTraining(store, username), // ms; marks the rating chart
     byPhase,
     byClock,
     byTimeClass,

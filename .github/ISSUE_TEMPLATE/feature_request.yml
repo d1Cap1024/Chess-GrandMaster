@@ -1,0 +1,20 @@
+name: Idea or feature request
+description: Something that would help you (or players at your level) improve
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would it help with?
+      description: The problem or the kind of player it helps, before the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+  - type: input
+    id: level
+    attributes:
+      label: Your rating (optional)
+      placeholder: e.g. 900 rapid on Chess.com

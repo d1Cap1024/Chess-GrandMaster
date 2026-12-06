@@ -210,7 +210,7 @@ details.card summary { cursor: pointer; }
   /* the navigation becomes a bottom tab bar within thumb reach */
   nav {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
-    display: grid; grid-template-columns: repeat(5, 1fr); gap: 0;
+    display: grid; grid-template-columns: repeat(6, 1fr); gap: 0;
     background: var(--surface); border-top: 1px solid var(--border);
     padding: 4px max(4px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
   }
@@ -287,3 +287,31 @@ details.card summary { cursor: pointer; }
   .who { flex: 0 1 auto; min-width: 0; max-width: 34vw; }
   .settings { flex: none; }
 }
+
+/* Today */
+.today-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; align-items: start; }
+@media (max-width: 860px) { .today-grid { grid-template-columns: minmax(0, 1fr); } }
+.today-list { display: flex; flex-direction: column; gap: 8px; }
+.today-item {
+  display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--border);
+  border-radius: var(--radius); text-decoration: none; background: var(--surface);
+}
+.today-item:hover { background: var(--surface-2); }
+.today-item .check {
+  flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--border);
+  display: grid; place-items: center; font-weight: 700; color: #fff; font-size: .85rem;
+}
+.today-item.done .check { background: var(--good); border-color: var(--good); }
+.today-item.done strong { color: var(--text-2); }
+.today-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.streak-num { font-size: 2.2rem; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+.dots { display: grid; grid-template-columns: repeat(14, 1fr); gap: 2px; }
+.dot-day { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.dot { width: 14px; height: 14px; border-radius: 50%; background: var(--surface-2); border: 1px solid var(--border); }
+.dot.on { background: var(--accent); border-color: var(--accent); }
+.dot.today { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tiny { font-size: .65rem; color: var(--text-2); }
+tr.me td { font-weight: 600; }
+.chips-label { font-size: .8rem; color: var(--text-2); align-self: center; flex: none; }
+.marker { stroke: var(--accent); stroke-dasharray: 4 4; stroke-width: 1.5; }
+.marker-label { fill: var(--accent); font-size: 11px; }

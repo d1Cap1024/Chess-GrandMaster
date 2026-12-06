@@ -1,0 +1,39 @@
+name: Bug report
+description: Something in GM doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Train
+        2. Play …
+  - type: input
+    id: version
+    attributes:
+      label: GM version or commit
+      placeholder: v0.2.0 or a commit hash
+  - type: dropdown
+    id: setup
+    attributes:
+      label: How do you run GM?
+      options: [npm start, systemd service, Docker, Other]
+  - type: input
+    id: device
+    attributes:
+      label: Browser and device
+      placeholder: Safari on iPhone 15, Chrome on Windows…
+  - type: textarea
+    id: logs
+    attributes:
+      label: Server log
+      description: Any error from the terminal or `journalctl --user -u gm`. Remove anything private.
+      render: text

@@ -10,9 +10,9 @@ const s = (tag, attrs = {}) => {
 
 /**
  * Line chart. points: [{ y, tip }] in order. Hover shows `tip` for the nearest point.
- * opts: { yMin, yMax, yTicks, height, onClick(i) }
+ * opts: { yMin, yMax, yTicks, height, onClick(i), markers: [{ i, label }] (dashed vertical lines) }
  */
-export function lineChart(points, { yMin = 0, yMax = 100, yTicks = [0, 25, 50, 75, 100], height = 200, yFormat = (v) => v, onClick } = {}) {
+export function lineChart(points, { yMin = 0, yMax = 100, yTicks = [0, 25, 50, 75, 100], height = 200, yFormat = (v) => v, onClick, markers = [] } = {}) {
   const W = 640, H = height, L = 36, R = 12, T = 10, B = 22;
   const x = (i) => L + (points.length <= 1 ? (W - L - R) / 2 : (i / (points.length - 1)) * (W - L - R));
   const y = (v) => T + (1 - (v - yMin) / (yMax - yMin)) * (H - T - B);
@@ -21,6 +21,13 @@ export function lineChart(points, { yMin = 0, yMax = 100, yTicks = [0, 25, 50, 7
     svg.append(s('line', { x1: L, x2: W - R, y1: y(t), y2: y(t), class: 'gridline' }));
     const label = s('text', { x: L - 6, y: y(t) + 4, 'text-anchor': 'end' });
     label.textContent = yFormat(t);
+    svg.append(label);
+  }
+  for (const m of markers) {
+    if (m.i == null || m.i < 0 || m.i >= points.length) continue;
+    svg.append(s('line', { x1: x(m.i), x2: x(m.i), y1: T, y2: H - B, class: 'marker' }));
+    const label = s('text', { x: x(m.i) + (x(m.i) > W * 0.7 ? -4 : 4), y: T + 10, class: 'marker-label', 'text-anchor': x(m.i) > W * 0.7 ? 'end' : 'start' });
+    label.textContent = m.label;
     svg.append(label);
   }
   if (points.length) {

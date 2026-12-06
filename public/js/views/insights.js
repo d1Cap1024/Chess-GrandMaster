@@ -53,7 +53,8 @@ function trainLink(train, link) {
   return h('a.btn', { href: `#/train?${new URLSearchParams(train)}` }, 'Train these puzzles');
 }
 
-function ratingSection(rating) {
+/** Rating per time control, with a line where you started training with GM and the change since. */
+function ratingSection(rating, startedTraining) {
   const classes = [...new Set(rating.map((r) => r.time_class))];
   if (!classes.length) return null;
   const counts = Object.fromEntries(classes.map((c) => [c, rating.filter((r) => r.time_class === c).length]));
@@ -62,14 +63,21 @@ function ratingSection(rating) {
   const chips = h('div.chips');
   const draw = () => {
     mount(chips, classes.map((c) => h(`button.chip${c === current ? '.on' : ''}`, { onclick: () => { current = c; draw(); } }, `${c} (${counts[c]})`)));
-    const pts = rating.filter((r) => r.time_class === current).map((r) => ({ y: r.user_elo, tip: `${fmtDate(r.end_time)} · ${r.user_elo}` }));
+    const games = rating.filter((r) => r.time_class === current);
+    const pts = games.map((r) => ({ y: r.user_elo, tip: `${fmtDate(r.end_time)} · ${r.user_elo}` }));
+    const start = startedTraining ? games.findIndex((r) => r.end_time * 1000 >= startedTraining) : -1;
     const ys = pts.map((p) => p.y);
     const lo = Math.floor((Math.min(...ys) - 20) / 50) * 50;
     const hi = Math.ceil((Math.max(...ys) + 20) / 50) * 50;
     const step = Math.max(50, Math.ceil((hi - lo) / 4 / 50) * 50);
     const ticks = [];
     for (let t = lo; t <= hi; t += step) ticks.push(t);
-    mount(holder, lineChart(pts, { yMin: lo, yMax: Math.max(hi, lo + step), yTicks: ticks, height: 180 }));
+    const before = start > 0 ? games[start - 1].user_elo : null;
+    const now = games.at(-1)?.user_elo;
+    const diff = before != null && start < games.length ? now - before : null;
+    mount(holder,
+      lineChart(pts, { yMin: lo, yMax: Math.max(hi, lo + step), yTicks: ticks, height: 180, markers: start > 0 ? [{ i: start, label: 'started GM' }] : [] }),
+      diff != null ? h('p.small.muted', `Since you started training with GM (${fmtDate(startedTraining / 1000)}): ${before} → ${now} (${diff >= 0 ? '+' : ''}${diff}).`) : null);
   };
   draw();
   return h('div.card.stack', h('h2', 'Rating'), chips, holder);
@@ -86,6 +94,7 @@ export async function render(main) {
       d.recommendations.map((r) => h('div.card.rec.stack', h('h3', r.title), h('p.muted.small', r.detail), h('p', r.advice), trainLink(r.train, r.link))),
       d.endings.length ? h('div.card.stack', h('h2', 'How you lose'),
         barRows(d.endings.map((e) => ({ label: ENDING_LABEL[e.key] ?? e.key, value: e.n, display: e.n })))) : null,
+      ratingSection(d.rating, d.startedTraining),
       h('div.card.empty.stack',
         h('h2', 'No analysed games yet'),
         h('p.muted', `${d.games.total ?? 0} games imported. Analyse some to see where your points go.`),
@@ -162,7 +171,7 @@ export async function render(main) {
         h('h2', 'Mistake patterns'),
         h('p.small.muted', 'Tags on puzzles from your mistakes'),
         d.tags.length ? barRows(d.tags.map((t) => ({ label: TAG_LABEL[t.tag] ?? t.tag, value: t.n, display: t.n }))) : h('p.muted', 'None yet.')),
-      ratingSection(d.rating)),
+      ratingSection(d.rating, d.startedTraining)),
 
     h('div.card.stack',
       h('h2', 'Recent blunders'),

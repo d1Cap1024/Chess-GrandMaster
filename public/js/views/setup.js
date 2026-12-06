@@ -1,5 +1,6 @@
-// Setup: who's playing (with optional PINs), importing games, analysis, and the public puzzle set.
-import { api, setPlayer, setToken, playerLabel } from '../api.js';
+// Setup: who's playing (with optional PINs), importing games, analysis, the public puzzle set, daily
+// reminders, the weekly comparison and your data.
+import { api, download, setPlayer, setToken, playerLabel } from '../api.js';
 import { h, mount } from '../dom.js';
 
 const DEPTHS = [
@@ -74,6 +75,116 @@ function pinCard(state) {
     h('form.row', { onsubmit: (e) => { e.preventDefault(); save(input.value); } },
       input, h('button.btn.primary', { type: 'submit' }, me?.pin ? 'Change PIN' : 'Set PIN'),
       me?.pin ? h('button.btn', { type: 'button', onclick: () => save(null) }, 'Remove PIN') : null),
+    msg);
+}
+
+const pad = (n) => String(n).padStart(2, '0');
+const b64uToBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+/** One notification a day, on days you haven't trained, at the hour you pick. Filled in asynchronously. */
+function reminderCard(state) {
+  if (!state.username) return null;
+  const body = h('div.stack', h('p.muted', 'Checking this device…'));
+  const msg = h('p.small');
+  const say = (text, cls = 'small muted') => { msg.textContent = text; msg.className = cls; };
+  const fill = async () => {
+    if (!window.isSecureContext) {
+      mount(body, h('p.muted', 'Reminders need GM\'s secure address. Open GM through Tailscale (the https://… .ts.net address) to turn them on; browsers don\'t allow notifications on plain Wi-Fi addresses.'));
+      return;
+    }
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+      mount(body, h('p.muted', isIOS()
+        ? 'On iPhone and iPad, add GM to your Home Screen first (Share → Add to Home Screen), open it from there, and come back to this page.'
+        : 'This browser can\'t show notifications from websites.'));
+      return;
+    }
+    const reg = await navigator.serviceWorker.register('/sw.js');
+    await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    const status = sub ? await api('/push/status', { endpoint: sub.endpoint }) : { on: false };
+    const hour = h('select', Array.from({ length: 17 }, (_, i) => i + 6).map((hr) =>
+      h('option', { value: hr, selected: hr === (status.hour ?? 19) }, `${pad(hr)}:00`)));
+    const subscribe = async () => {
+      if (Notification.permission !== 'granted' && (await Notification.requestPermission()) !== 'granted') {
+        say('Notifications are blocked for GM. Allow them in your browser or phone settings, then try again.', 'small error');
+        return;
+      }
+      const { publicKey } = await api('/push/key');
+      const s = sub ?? await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(publicKey) });
+      await api('/push/subscribe', { subscription: s.toJSON(), hour: Number(hour.value) });
+      say(`Done. You'll get a reminder at ${pad(hour.value)}:00 on days you haven't trained yet.`);
+      setTimeout(rerender, 1200);
+    };
+    const run = (fn) => async () => { try { await fn(); } catch (err) { say(err.message, 'small error'); } };
+    const turnOff = async () => {
+      await api('/push/unsubscribe', { endpoint: sub.endpoint });
+      await sub.unsubscribe();
+      say('Reminders are off on this device.');
+      setTimeout(rerender, 900);
+    };
+    const test = async () => { await api('/push/test', { endpoint: sub.endpoint }); say('Sent. It should appear in a few seconds.'); };
+    if (status.on && status.mine) {
+      mount(body,
+        h('p.muted', `On for this device: a reminder at ${pad(status.hour)}:00 on days you haven't trained yet.`),
+        h('div.row', h('label.field', 'Time', hour),
+          h('button.btn', { type: 'button', style: 'align-self:flex-end', onclick: run(subscribe) }, 'Change time'),
+          h('button.btn', { type: 'button', style: 'align-self:flex-end', onclick: run(test) }, 'Send a test'),
+          h('button.btn', { type: 'button', style: 'align-self:flex-end', onclick: run(turnOff) }, 'Turn off')));
+    } else if (status.on) {
+      mount(body,
+        h('p.muted', `This device gets reminders for ${playerLabel(status.username)}.`),
+        h('div.row', h('label.field', 'Time', hour),
+          h('button.btn.primary', { type: 'button', style: 'align-self:flex-end', onclick: run(subscribe) }, `Remind ${playerLabel(state.username)} instead`)));
+    } else {
+      mount(body,
+        h('p.muted', 'One notification a day, at a time you pick, and only on days you haven\'t trained yet.'),
+        h('div.row', h('label.field', 'Time', hour),
+          h('button.btn.primary', { type: 'button', style: 'align-self:flex-end', onclick: run(subscribe) }, 'Turn on reminders')));
+    }
+  };
+  fill().catch((err) => mount(body, h('p.error', `Reminders aren't available here: ${err.message}`)));
+  return h('div.card.stack', h('h2', 'Daily reminder'), body, msg);
+}
+
+/** Whether your weekly numbers appear on the other players' Today page. */
+function shareCard(state) {
+  const me = state.profiles?.find((p) => p.username === state.username);
+  if (!me || state.profiles.length < 2) return null;
+  const box = h('input', { type: 'checkbox', checked: me.share_stats });
+  const msg = h('p.small');
+  box.addEventListener('change', async () => {
+    try {
+      await api('/profiles/share', { share: box.checked });
+      msg.textContent = box.checked ? 'You\'re in the weekly comparison.' : 'You\'re hidden from the weekly comparison.';
+      msg.className = 'small muted';
+    } catch (err) { msg.textContent = err.message; msg.className = 'small error'; box.checked = !box.checked; }
+  });
+  return h('div.card.stack',
+    h('h2', 'Weekly comparison'),
+    h('label.row', { style: 'gap:8px;align-items:flex-start' }, box,
+      h('span', 'Show my week (puzzles solved, days trained, games and streak) to the other players on this GM, on their Today page.')),
+    msg);
+}
+
+/** Exports for the current player, and a full backup when not on the shared home network. */
+function dataCard(state) {
+  if (!state.username) return null;
+  const msg = h('p.small');
+  const get = (path) => async () => {
+    try { msg.textContent = 'Preparing…'; msg.className = 'small muted'; await download(path); msg.textContent = ''; }
+    catch (err) { msg.textContent = err.message; msg.className = 'small error'; }
+  };
+  return h('div.card.stack',
+    h('h2', 'Your data'),
+    h('p.muted', 'Download your games, and the puzzles made from your mistakes, as PGN files. Lichess, Chess.com and any chess program can open them.'),
+    h('div.row',
+      h('button.btn', { type: 'button', onclick: get('/export/games.pgn') }, 'Games (PGN)'),
+      h('button.btn', { type: 'button', onclick: get('/export/puzzles.pgn') }, 'Puzzles (PGN)'),
+      state.lan ? null : h('button.btn', { type: 'button', onclick: get('/backup') }, 'Full backup')),
+    state.lan ? null : h('p.small.muted',
+      'The full backup is the whole database: every player\'s games and progress. To restore it, stop GM and put it in place of data/gm.sqlite.',
+      state.backups ? ` GM also keeps a copy of each of the last ${state.backups.keep} days in ${state.backups.dir}.` : ''),
     msg);
 }
 
@@ -170,6 +281,9 @@ export async function render(main, { state }) {
         } }, pub.total ? 'Update puzzle set' : 'Download puzzle set')),
       pubStatus),
     pinCard(state),
+    reminderCard(state),
+    shareCard(state),
+    dataCard(state),
   ));
 
   // Live progress in the page itself (the header indicator is small on phones).
