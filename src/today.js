@@ -1,6 +1,9 @@
 // The Today page: a short daily routine, the streak that keeps you coming back, a look at your last
 // game, and (when several people share GM) how everyone's week is going. Days are local to the server.
 import { OPENINGS, levelFor } from '../public/js/curriculum.js';
+import { hungReport } from './habits.js';
+import { skillReport } from './skills.js';
+import { studentHomework } from './coach.js';
 
 /** A day's routine. Small on purpose: ten minutes every day beats an hour once a week. */
 export const GOALS = { puzzles: 10, timed: 5, lessons: 1 };
@@ -23,7 +26,8 @@ function trainingTimes(store, username, since) {
   return store.all(`SELECT a.at FROM attempts a JOIN puzzles p ON p.id = a.puzzle_id JOIN games g ON g.id = p.game_id
       WHERE g.username = ? AND a.at >= ?
     UNION ALL SELECT at FROM public_attempts WHERE username = ? AND at >= ?
-    UNION ALL SELECT at FROM activity WHERE username = ? AND at >= ?`, username, since, username, since, username, since)
+    UNION ALL SELECT at FROM activity WHERE username = ? AND at >= ?
+    UNION ALL SELECT at FROM drill_attempts WHERE username = ? AND at >= ?`, username, since, username, since, username, since, username, since)
     .map((r) => r.at);
 }
 
@@ -32,7 +36,8 @@ export function firstTraining(store, username) {
   const r = store.get(`SELECT MIN(at) AS at FROM (
       SELECT MIN(a.at) AS at FROM attempts a JOIN puzzles p ON p.id = a.puzzle_id JOIN games g ON g.id = p.game_id WHERE g.username = ?
       UNION ALL SELECT MIN(at) FROM public_attempts WHERE username = ?
-      UNION ALL SELECT MIN(at) FROM activity WHERE username = ?)`, username, username, username);
+      UNION ALL SELECT MIN(at) FROM activity WHERE username = ?
+      UNION ALL SELECT MIN(at) FROM drill_attempts WHERE username = ?)`, username, username, username, username);
   return r?.at ?? null;
 }
 
@@ -69,7 +74,10 @@ export function todayCounts(store, username, now = Date.now()) {
   const pub = store.get(`SELECT COUNT(*) AS n, COALESCE(SUM(correct), 0) AS solved, COALESCE(SUM(mode IN ('timed', 'clock')), 0) AS timed
     FROM public_attempts WHERE username = ? AND at >= ?`, username, from);
   const lessons = store.get(`SELECT COUNT(*) AS n FROM activity WHERE username = ? AND kind IN ('lesson', 'principles') AND at >= ?`, username, from).n;
-  return { puzzles: own.n + pub.n, solved: own.solved + pub.solved, timed: own.timed + pub.timed, lessons };
+  const kind = (k) => store.get('SELECT COUNT(*) AS n FROM activity WHERE username = ? AND kind = ? AND at >= ?', username, k, from).n;
+  const safe = store.get(`SELECT COUNT(*) AS n FROM drill_attempts WHERE username = ? AND kind = 'safe' AND at >= ?`, username, from).n;
+  return { puzzles: own.n + pub.n, solved: own.solved + pub.solved, timed: own.timed + pub.timed, lessons,
+    safe, play: kind('play'), convert: kind('convert') };
 }
 
 /** The newest analysed game and the moments that decided it (your three biggest errors). */
@@ -84,9 +92,11 @@ export function lastGame(store, username) {
       ORDER BY win_drop DESC LIMIT 3`, g.id)
     .sort((a, b) => a.ply - b.ply)
     .map((m) => ({ ...m, puzzleId: byPly.get(m.ply)?.id ?? null, tried: (byPly.get(m.ply)?.reps ?? 0) > 0 }));
+  const review = store.selfReview(username, g.id);
   return {
     ...g,
     opponent: g.user_color === 'w' ? g.black : g.white,
+    selfReview: review ? { found: review.found, total: review.total } : null, // did you look for your mistakes first?
     moments,
     puzzles: puzzles.length,
     puzzlesTried: puzzles.filter((p) => p.reps > 0).length,
@@ -132,7 +142,14 @@ export function todayReport(store, username, { rating = null, now = Date.now() }
   const clockPuzzles = store.get(`SELECT COUNT(*) AS n FROM puzzles p JOIN games g ON g.id = p.game_id
     WHERE g.username = ? AND p.clock_bucket IS NOT NULL`, username).n;
   const everyone = rivals(store, now);
+  const skills = skillReport(store, username);
+  // today's focus: the two weakest skills, each with its first training and how much of it counts
+  const focus = skills.focus.map((id) => skills.skills.find((s) => s.id === id)).map((s) => ({
+    id: s.id, name: s.name, display: s.display, unit: s.unit, band: s.band, target: s.target, train: s.train[0],
+  }));
   return {
+    focus,
+    homework: studentHomework(store, username, now).map(({ id, label, href, note, goal, progress, done, coach }) => ({ id, label, href, note, goal, progress, done, coach })),
     goals: GOALS,
     done: todayCounts(store, username, now),
     streak: streak(store, username, now),
@@ -141,7 +158,8 @@ export function todayReport(store, username, { rating = null, now = Date.now() }
     clockPuzzles,
     lastGame: lastGame(store, username),
     line: nextLine(store, username, rating, now),
-    level: levelFor(rating), // beginners get the opening-principles game instead of a line to memorise
+    level: levelFor(rating),
+    hung: (({ thisWeek, lastWeek }) => ({ thisWeek, lastWeek }))(hungReport(store, username, { now: Math.floor(now / 1000), weeks: 2 })), // beginners get the opening-principles game instead of a line to memorise
     rivals: everyone.length > 1 ? everyone : null,
     sharing: store.profiles().find((p) => p.username === username)?.share_stats ?? true,
   };

@@ -58,6 +58,22 @@ CREATE TABLE IF NOT EXISTS attempts (
 );
 CREATE TABLE IF NOT EXISTS activity (username TEXT NOT NULL, at INT NOT NULL, kind TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS activity_user_time ON activity (username, at);
+CREATE TABLE IF NOT EXISTS drill_attempts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, at INT NOT NULL, kind TEXT NOT NULL,
+  correct INT NOT NULL, ms INT, ref TEXT
+);
+CREATE INDEX IF NOT EXISTS drill_attempts_user_time ON drill_attempts (username, at);
+CREATE TABLE IF NOT EXISTS homework (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, coach TEXT NOT NULL, student TEXT NOT NULL, kind TEXT NOT NULL, ref TEXT,
+  goal INT NOT NULL DEFAULT 1, note TEXT, created_at INT NOT NULL, done_at INT
+);
+CREATE TABLE IF NOT EXISTS conversions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL, puzzle_id INT NOT NULL, at INT NOT NULL, result TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS self_reviews (
+  username TEXT NOT NULL, game_id TEXT NOT NULL, picks TEXT NOT NULL, found INT, total INT, at INT,
+  PRIMARY KEY (username, game_id)
+);
 CREATE TABLE IF NOT EXISTS push_subs (
   endpoint TEXT PRIMARY KEY, username TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
   hour INT NOT NULL DEFAULT 19, created_at INT, last_sent_day TEXT
@@ -97,12 +113,14 @@ function migrate(db) {
   const addColumn = (table, col, type) => {
     if (!db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${type}`);
   };
-  for (const [col, type] of [['site', "TEXT DEFAULT 'chesscom'"], ['handle', 'TEXT'], ['pin_hash', 'TEXT'], ['last_sync_at', 'INT'], ['share_stats', 'INT DEFAULT 1']]) {
+  for (const [col, type] of [['site', "TEXT DEFAULT 'chesscom'"], ['handle', 'TEXT'], ['pin_hash', 'TEXT'], ['last_sync_at', 'INT'], ['share_stats', 'INT DEFAULT 1'],
+    ['coach', 'INT DEFAULT 0'], ['share_coach', 'INT DEFAULT 1']]) {
     addColumn('profiles', col, type);
   }
   addColumn('attempts', 'mode', 'TEXT');
   addColumn('public_attempts', 'mode', 'TEXT');
   addColumn('public_attempts', 'for_puzzle', 'INT'); // a fresh position practising a puzzle you missed
+  addColumn('activity', 'ref', 'TEXT'); // which lesson, for homework
   // everyone with games, plus the old single player, has a profile
   const now = Date.now();
   if (owner) db.prepare('INSERT OR IGNORE INTO profiles (username, created_at) VALUES (?, ?)').run(owner, now);
@@ -301,8 +319,9 @@ export class Store {
   /** Everyone who uses this GM (no secrets: `pin` only says whether one is set). */
   profiles() {
     return this.db.prepare(`SELECT p.username, p.site, p.handle, p.pin_hash IS NOT NULL AS pin, p.last_sync_at, p.share_stats,
-        (SELECT COUNT(*) FROM games g WHERE g.username = p.username) AS games
-      FROM profiles p ORDER BY p.created_at, p.rowid`).all().map((p) => ({ ...p, pin: !!p.pin, share_stats: p.share_stats !== 0 }));
+        p.coach, p.share_coach, (SELECT COUNT(*) FROM games g WHERE g.username = p.username) AS games
+      FROM profiles p ORDER BY p.created_at, p.rowid`).all()
+      .map((p) => ({ ...p, pin: !!p.pin, share_stats: p.share_stats !== 0, coach: !!p.coach, share_coach: p.share_coach !== 0 }));
   }
   profile(username) { return this.db.prepare('SELECT * FROM profiles WHERE username = ?').get(username) ?? null; }
   hasProfile(username) { return !!this.profile(username); }
@@ -326,8 +345,8 @@ export class Store {
   setShareStats(username, share) { this.db.prepare('UPDATE profiles SET share_stats = ? WHERE username = ?').run(share ? 1 : 0, username); }
 
   /** Training that leaves no other trace (lessons, games against the coach), for streaks. */
-  logActivity(username, kind, at = Date.now()) {
-    this.db.prepare('INSERT INTO activity (username, at, kind) VALUES (?, ?, ?)').run(username, at, kind);
+  logActivity(username, kind, at = Date.now(), ref = null) {
+    this.db.prepare('INSERT INTO activity (username, at, kind, ref) VALUES (?, ?, ?, ?)').run(username, at, kind, ref);
   }
 
   // ---- daily reminders (web push) ----
@@ -419,6 +438,73 @@ export class Store {
     if (!puzzle || puzzle.last_result !== 'fail' || !puzzle.reps) return false;
     const last = this.db.prepare('SELECT MAX(at) AS at FROM attempts WHERE puzzle_id = ?').get(puzzle.id).at ?? 0;
     return !this.db.prepare('SELECT 1 FROM public_attempts WHERE username = ? AND for_puzzle = ? AND at > ?').get(username, puzzle.id, last);
+  }
+
+  // ---- won positions from your games, played out until you win ----
+  /** Positions where you were winning and then went wrong, with how often you've played them out and won. */
+  wonPositions(username) {
+    return this.db.prepare(`SELECT p.id, p.game_id, p.ply, p.fen, p.color, p.win_before, g.white, g.black, g.time_class, g.end_time,
+        (SELECT COUNT(*) FROM conversions c WHERE c.puzzle_id = p.id AND c.username = ?) AS tries,
+        (SELECT COUNT(*) FROM conversions c WHERE c.puzzle_id = p.id AND c.username = ? AND c.result = 'win') AS wins,
+        (SELECT MAX(at) FROM conversions c WHERE c.puzzle_id = p.id AND c.username = ?) AS last_at
+      FROM puzzles p JOIN games g ON g.id = p.game_id, json_each(p.tags) t
+      WHERE g.username = ? AND t.value = 'threw-away-win'
+      ORDER BY g.end_time DESC, p.ply`).all(username, username, username, username);
+  }
+  /**
+   * The next won position to play out: ones you haven't won yet (fewest tries, then the first slip in each
+   * game before later ones from the same game, then the most winning), then ones won longest ago.
+   * `skip`: the one you just played.
+   */
+  nextWonPosition(username, { skip = null } = {}) {
+    const all = this.wonPositions(username);
+    const rank = new Map();
+    for (const p of [...all].sort((a, b) => a.ply - b.ply)) {
+      const n = [...rank.keys()].filter((q) => q.game_id === p.game_id).length;
+      rank.set(p, n);
+    }
+    const pool = all.filter((p) => p.id !== skip);
+    const open = pool.filter((p) => !p.wins).sort((a, b) => a.tries - b.tries || rank.get(a) - rank.get(b) || b.win_before - a.win_before);
+    const next = open[0] ?? pool.sort((a, b) => (a.last_at ?? 0) - (b.last_at ?? 0))[0] ?? all[0] ?? null;
+    return { position: next, total: all.length, won: all.filter((p) => p.wins).length };
+  }
+  recordConversion(username, puzzleId, result, at = Date.now()) {
+    this.db.prepare('INSERT INTO conversions (username, puzzle_id, at, result) VALUES (?, ?, ?, ?)').run(username, puzzleId, at, result);
+  }
+
+  // ---- quick drills ("Is it safe?") ----
+  recordDrill(username, kind, { correct, ms = null, ref = null }, at = Date.now()) {
+    this.db.prepare('INSERT INTO drill_attempts (username, at, kind, correct, ms, ref) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(username, at, kind, correct ? 1 : 0, ms, ref);
+  }
+  /** Answers, accuracy and average speed for a drill since `since` (ms). */
+  drillStats(username, kind, since = 0) {
+    return this.db.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(correct), 0) AS correct, AVG(ms) AS ms FROM drill_attempts
+      WHERE username = ? AND kind = ? AND at >= ?`).get(username, kind, since);
+  }
+
+  // ---- coaches and homework ----
+  setCoach(username, coach) { this.db.prepare('UPDATE profiles SET coach = ? WHERE username = ?').run(coach ? 1 : 0, username); }
+  setShareCoach(username, share) { this.db.prepare('UPDATE profiles SET share_coach = ? WHERE username = ?').run(share ? 1 : 0, username); }
+  addHomework(coach, student, { kind, ref = null, goal = 1, note = null }, at = Date.now()) {
+    return Number(this.db.prepare(`INSERT INTO homework (coach, student, kind, ref, goal, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(coach, student, kind, ref, goal, note, at).lastInsertRowid);
+  }
+  homeworkFor(student) { return this.db.prepare('SELECT * FROM homework WHERE student = ? ORDER BY created_at DESC').all(student); }
+  homeworkBy(coach) { return this.db.prepare('SELECT * FROM homework WHERE coach = ? ORDER BY created_at DESC').all(coach); }
+  homework(id) { return this.db.prepare('SELECT * FROM homework WHERE id = ?').get(id) ?? null; }
+  deleteHomework(id) { this.db.prepare('DELETE FROM homework WHERE id = ?').run(id); }
+  markHomeworkDone(id, at = Date.now()) { this.db.prepare('UPDATE homework SET done_at = ? WHERE id = ? AND done_at IS NULL').run(at, id); }
+
+  // ---- finding your own mistakes before the engine shows them ----
+  selfReview(username, gameId) {
+    const r = this.db.prepare('SELECT * FROM self_reviews WHERE username = ? AND game_id = ?').get(username, gameId);
+    return r ? { ...r, picks: parse(r.picks) } : null;
+  }
+  saveSelfReview(username, gameId, { picks, found, total }, at = Date.now()) {
+    this.db.prepare(`INSERT INTO self_reviews (username, game_id, picks, found, total, at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(username, game_id) DO UPDATE SET picks = excluded.picks, found = excluded.found, total = excluded.total, at = excluded.at`)
+      .run(username, gameId, json(picks), found, total, at);
   }
 
   all(sql, ...args) { return this.db.prepare(sql).all(...args); }

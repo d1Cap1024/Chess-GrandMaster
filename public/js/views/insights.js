@@ -48,9 +48,61 @@ function weeklyCard(w) {
 }
 
 function trainLink(train, link) {
-  if (link) return h('a.btn', { href: link.href }, link.label);
-  if (!train) return null;
-  return h('a.btn', { href: `#/train?${new URLSearchParams(train)}` }, 'Train these puzzles');
+  const buttons = [
+    link ? h('a.btn', { href: link.href }, link.label) : null,
+    train ? h('a.btn', { href: `#/train?${new URLSearchParams(train)}` }, 'Train these puzzles') : null,
+  ].filter(Boolean);
+  return buttons.length ? h('div.row', buttons) : null;
+}
+
+const SCALE = { from: 600, to: 2300 }; // the rating scale the skill meters show
+const onScale = (r) => `${Math.max(2, Math.min(100, (100 * (r - SCALE.from)) / (SCALE.to - SCALE.from)))}%`;
+
+const players = (band) => `players ${band.startsWith('under') ? '' : 'at '}${band}`;
+
+/** Your skills against how players at each rating play, weakest first, with what trains each. */
+export function skillsSection(s, { title = 'Your skills', train = true } = {}) {
+  if (!s) return null;
+  const month = s.baselines?.source?.month;
+  return h('div.card.stack',
+    h('h2', title),
+    s.baselines
+      ? h('p.small.muted', `Each habit from your last ${s.games} analysed games, placed among rated rapid players on Lichess (open database, ${month}). Lichess ratings run higher than Chess.com's at the low end, so this compares what you do, not your rating. The line on each bar is the next level's average.`)
+      : h('p.small.muted', 'Rating comparisons appear once the baselines file is built (npm run baselines).'),
+    h('div', s.skills.map((k, i) => h(`div.skill${s.focus.includes(k.id) ? '.focus' : ''}`,
+      h('div', h('strong', k.name), s.focus[0] === k.id ? h('span.badge', { style: 'margin-left:6px' }, 'focus') : null,
+        h('div.small.muted', k.value == null || !k.enough
+          ? `Needs more games (${k.events ?? 0} so far)`
+          : `${k.display} ${k.unit}${k.trend ? ` · ${k.trend === 'better' ? '▼ improving' : '▲ slipping'} lately` : ''}`)),
+      h('div.small', { style: 'text-align:right' },
+        k.level != null ? h('div', k.clamped === 'below' ? `behind ${players(k.band)}` : k.clamped === 'above' ? `like ${players(k.band)}, or better` : `like ${players(k.band)}`) : null,
+        k.target ? h('div.muted', `next: ${k.target.display}`) : null),
+      k.level != null ? h('div.meter', { title: `like Lichess ${k.band}` },
+        h('span', { style: `width:${onScale(k.level)}` }),
+        k.target ? h('i', { style: `left:${onScale(k.target.rating)}` }) : null) : null,
+      train && i < 7 && k.enough ? h('div.small', { style: 'grid-column:1/-1' }, k.advice, ' ', h('a', { href: k.train[0].href }, `${k.train[0].label} →`)) : null))));
+}
+
+/** Pieces left hanging per game, week by week, and the latest ones with a link to the move. */
+function hungSection(hung) {
+  if (!hung?.games) return null;
+  const weeks = hung.trend.filter((w) => w.games);
+  const first = hung.trend.findIndex((w) => w.games);
+  const shown = hung.trend.slice(first);
+  const top = Math.max(2, Math.ceil(Math.max(...weeks.map((w) => w.perGame))));
+  const ticks = [...Array(top + 1).keys()];
+  return h('div.card.stack',
+    h('h2', 'Pieces you left hanging'),
+    h('p.small.muted', 'Per game, week by week: moves that left a knight, bishop, rook or queen to be taken (and cost you). This is the number to bring down first; it shows whether your training reaches your real games.'),
+    shown.length > 1
+      ? lineChart(shown.filter((w) => w.games).map((w) => ({ y: w.perGame, tip: `Week to ${fmtDate(w.end)}: ${w.hung} in ${w.games} game${w.games > 1 ? 's' : ''} (${w.perGame.toFixed(1)} per game)` })),
+        { yMin: 0, yMax: top, yTicks: ticks, height: 160, yFormat: (v) => String(v) })
+      : h('p', h('strong', `${(hung.thisWeek.perGame ?? hung.lastWeek.perGame ?? 0).toFixed(1)} per game`), ' so far. The trend shows up as you play more weeks.'),
+    hung.latest.length ? h('div.stack', { style: 'gap:4px' },
+      h('p.small', { style: 'margin:0' }, 'The latest ones:'),
+      h('div.lesson-list', hung.latest.map((x) => h('a.lesson', { href: `#/game/${encodeURIComponent(x.gameId)}?ply=${x.ply}` },
+        h('div', h('strong', `${moveNumber(x.ply)} ${x.san}`), h('div.small.muted', `left your ${x.piece} on ${x.square} to be taken · ${fmtDate(x.end_time)}`)),
+        h('span.badge', 'see it'))))) : null);
 }
 
 /** Rating per time control, with a line where you started training with GM and the change since. */
@@ -84,8 +136,7 @@ function ratingSection(rating, startedTraining) {
 }
 
 export async function render(main) {
-  const d = await api('/insights');
-  const state = await api('/state');
+  const [d, state, skills] = await Promise.all([api('/insights'), api('/state'), api('/skills').catch(() => null)]);
 
   if (!d.games.analyzed) {
     mount(main, h('div.stack',
@@ -123,7 +174,9 @@ export async function render(main) {
         h('div.sub', `ready to train · ${c.mastered ?? 0} mastered`),
         h('a.btn.primary', { href: '#/train', style: 'margin-top:8px' }, 'Train now'))),
 
+    skillsSection(skills),
     weeklyCard(d.weekly),
+    hungSection(d.hung),
 
     d.recommendations.length ? h('div.stack',
       h('h2', 'What to work on'),

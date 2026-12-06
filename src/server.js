@@ -16,12 +16,21 @@ import { computeInsights } from './insights.js';
 import { repertoireReport } from './repertoire.js';
 import { openingNode } from './openings.js';
 import { scoreToCp, moverWin } from './evaluate.js';
-import { ALL_LESSON_IDS } from '../public/js/curriculum.js';
+import { ALL_LESSON_IDS, levelFor } from '../public/js/curriculum.js';
 import { downloadPuzzleSample, toTrainPuzzle, TAG_THEMES } from './publicPuzzles.js';
-import { todayReport, streak, dayKey } from './today.js';
+import { todayReport, streak, dayKey, startOfDay } from './today.js';
 import { vapidKeys, sendPush, isPushEndpoint } from './push.js';
 import { copyDatabase, dailyBackup, gamesPgn, puzzlesPgn } from './backup.js';
 import { passFen, material } from '../public/js/why.js';
+import { hungReport, gradeSelfReview } from './habits.js';
+import { skillReport } from './skills.js';
+import { safetySet } from './safety.js';
+import { bookMoves } from './sparring.js';
+import { prepReport } from './prep.js';
+import { habitBand } from './skills.js';
+import { llmConfig, llmStatus, movesIn, buildFacts, prompt, askModel, unverifiedMoves } from './ask.js';
+import { bandOf, BANDS, loadRatingOpenings } from './baselines.js';
+import { coachOverview, studentHomework, students, withProgress, HOMEWORK } from './coach.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const PORT = Number(process.env.PORT ?? 5177);
@@ -95,6 +104,13 @@ function currentRating(u) {
     ORDER BY end_time DESC LIMIT 1`, u, u)?.user_elo ?? null;
 }
 
+/** The time control the player uses most: { base, inc } in seconds, or null. */
+function usualClock(u) {
+  const r = store.get(`SELECT base_seconds AS base, COALESCE(increment, 0) AS inc FROM games
+    WHERE username = ? AND base_seconds > 0 GROUP BY base_seconds, increment ORDER BY COUNT(*) DESC LIMIT 1`, u);
+  return r ? { base: r.base, inc: r.inc } : null;
+}
+
 function httpError(status, message) { return Object.assign(new Error(message), { status }); }
 
 /** A file download instead of JSON. */
@@ -126,6 +142,7 @@ route('GET', /^\/api\/state$/, async (_, __, ___, u, req) => {
     counts: u ? store.puzzleCounts(u) : null,
     games: u ? store.get(`SELECT COUNT(*) AS total, SUM(analyzed_at IS NOT NULL) AS analyzed FROM games WHERE username = ?`, u) : null,
     rating: u ? currentRating(u) : null,
+    usualClock: u ? usualClock(u) : null,
     publicPuzzles: { total: store.publicCount() },
     lan: !!req.gmLan, // full backups are only offered on this computer and the tailnet, not to the whole Wi-Fi
     backups: DB_PATH !== ':memory:' && BACKUPS ? { keep: BACKUPS, dir: join(dirname(DB_PATH), 'backups') } : null,
@@ -243,14 +260,151 @@ async function analyseRows(rows, nodes) {
 
 route('POST', /^\/api\/job\/cancel$/, () => { cancelRequested = true; return { ok: true }; });
 
-route('GET', /^\/api\/insights$/, (_, __, ___, u) => computeInsights(store, need(u)));
+route('GET', /^\/api\/insights$/, (_, __, ___, u) => ({ ...computeInsights(store, need(u)), hung: hungReport(store, u) }));
 
 route('GET', /^\/api\/games$/, (_, __, ___, u) => store.listGames(need(u)));
 
 route('GET', /^\/api\/games\/([^/]+)$/, (m, _, __, u) => {
   const g = store.getGame(decodeURIComponent(m[1]));
   if (!g || g.game.username !== need(u)) throw httpError(404, 'Game not found');
-  return g;
+  const mine = store.selfReview(u, g.game.id);
+  return { ...g, selfReview: mine ? gradeSelfReview(g.moves, mine.picks) : null };
+});
+
+// Find your own mistakes first: the moves you flagged, against the engine's verdict.
+route('POST', /^\/api\/games\/([^/]+)\/self-review$/, (m, body, __, user) => {
+  const u = need(user);
+  const g = store.getGame(decodeURIComponent(m[1]));
+  if (!g || g.game.username !== u) throw httpError(404, 'Game not found');
+  if (!g.moves.length) throw httpError(400, 'This game has not been analysed yet');
+  const picks = Array.isArray(body.picks) ? body.picks.filter(Number.isInteger).slice(0, 200) : [];
+  const graded = gradeSelfReview(g.moves, picks);
+  store.saveSelfReview(u, g.game.id, { picks: graded.picks, ...graded.score });
+  store.logActivity(u, 'review');
+  return graded;
+});
+
+// The coach: a level per skill against players at each rating, and what to train first.
+route('GET', /^\/api\/skills$/, (_, __, ___, u) => ({
+  ...skillReport(store, need(u)),
+  safe: { today: store.drillStats(u, 'safe', startOfDay(Date.now())), week: store.drillStats(u, 'safe', Date.now() - 7 * 86_400_000) },
+}));
+
+// The sparring partner's book for one position: your opponents' moves, and what players at `elo` play.
+route('GET', /^\/api\/sparring\/book$/, (_, __, query, u) => {
+  const fen = query.get('fen') ?? '';
+  try { new Chess(fen); } catch { throw httpError(400, 'Bad position'); }
+  const elo = Number(query.get('elo')) || 1000;
+  return bookMoves(store, need(u), fen, Math.max(0, bandOf(Math.max(400, Math.min(3000, elo)))));
+});
+
+// A few engines for quick on-demand checks (opening prep, Ask GM), separate from the analysis pool.
+let helpers = null;
+const quickCache = new Map();
+/** Evaluate a position: { cp (White's view), best (uci), lines }. Cached. */
+async function quickEval(fen, nodes = 150_000) {
+  const key = `${fen}|${nodes}`;
+  if (quickCache.has(key)) return quickCache.get(key);
+  helpers ??= new EnginePool(Math.max(1, Math.min(3, WORKERS)));
+  const r = await helpers.withEngine((e) => e.analyse(fen, { nodes, multipv: 3 }));
+  const out = { cp: scoreToCp(r.lines[0]?.score ?? { cp: 0 }), best: r.bestmove ?? null, lines: r.lines };
+  if (quickCache.size > 2000) quickCache.delete(quickCache.keys().next().value);
+  quickCache.set(key, out);
+  return out;
+}
+
+// Opening prep from what you face, for your colour, at the band your habits match.
+const prepCache = new Map();
+route('GET', /^\/api\/prep$/, async (_, __, query, user) => {
+  const u = need(user);
+  const color = query.get('color') === 'b' ? 'b' : 'w';
+  const band = query.has('band') ? Math.max(0, Math.min(8, Number(query.get('band')) || 0)) : habitBand(skillReport(store, u));
+  const games = store.get('SELECT COUNT(*) AS n FROM games WHERE username = ?', u).n;
+  const key = `${u}|${color}|${band}|${games}`;
+  if (!prepCache.has(key)) {
+    prepCache.set(key, prepReport(store, u, { color, band, analyse: (fen) => quickEval(fen) }).catch((e) => { prepCache.delete(key); throw e; }));
+  }
+  return { ...(await prepCache.get(key)), bands: BANDS.map((b) => b.label), hasData: !!loadRatingOpenings() };
+});
+
+// "Is it safe?": positions from your games with a move to judge.
+route('GET', /^\/api\/safe\/set$/, (_, __, query, u) => {
+  const n = Math.max(4, Math.min(40, Number(query.get('n')) || 20));
+  return { items: safetySet(store, need(u), { n }) };
+});
+route('POST', /^\/api\/safe\/answer$/, (_, body, __, user) => {
+  store.recordDrill(need(user), 'safe', { correct: !!body.correct, ms: Number.isFinite(body.ms) ? Math.round(body.ms) : null, ref: body.ref ? String(body.ref).slice(0, 80) : null });
+  return { ok: true };
+});
+
+// ---- coach mode ----
+function needCoach(user) {
+  const u = need(user);
+  if (!store.profile(u)?.coach) throw httpError(403, 'Turn on coach mode for this profile in Setup first');
+  return u;
+}
+function needStudent(coach, name) {
+  const s = students(store, coach).find((p) => p.username === name);
+  if (!s) throw httpError(404, 'No such student (or they don\'t share their progress with coaches)');
+  return s.username;
+}
+route('POST', /^\/api\/profiles\/coach$/, (_, body, __, user) => {
+  const u = need(user);
+  if ('coach' in body) store.setCoach(u, !!body.coach);
+  if ('shareCoach' in body) store.setShareCoach(u, !!body.shareCoach);
+  return { ok: true };
+});
+route('GET', /^\/api\/coach$/, (_, __, ___, user) => ({ students: coachOverview(store, needCoach(user)), kinds: Object.keys(HOMEWORK) }));
+route('GET', /^\/api\/coach\/students\/([^/]+)$/, (m, _, __, user) => {
+  const coach = needCoach(user);
+  const s = needStudent(coach, decodeURIComponent(m[1]));
+  return {
+    username: s,
+    skills: skillReport(store, s),
+    hung: hungReport(store, s),
+    today: todayReport(store, s, { rating: currentRating(s) }),
+    homework: store.homeworkBy(coach).filter((h) => h.student === s).map((h) => withProgress(store, h)).filter(Boolean),
+    puzzleTags: store.all(`SELECT t.value AS tag, COUNT(*) AS n FROM puzzles p JOIN games g ON g.id = p.game_id, json_each(p.tags) t
+      WHERE g.username = ? GROUP BY t.value ORDER BY n DESC`, s),
+  };
+});
+route('POST', /^\/api\/coach\/homework$/, (_, body, __, user) => {
+  const coach = needCoach(user);
+  const student = needStudent(coach, String(body.student ?? ''));
+  if (!HOMEWORK[body.kind]) throw httpError(400, 'Unknown homework');
+  const goal = Math.max(1, Math.min(100, Number(body.goal) || 1));
+  if (body.kind === 'line' && !ALL_LESSON_IDS.includes(body.ref)) throw httpError(400, 'Unknown lesson');
+  const ref = body.ref ? String(body.ref).slice(0, 60) : null;
+  // the same homework still open: keep it rather than setting it twice
+  const open = store.homeworkBy(coach).map((h) => withProgress(store, h))
+    .find((h) => h && !h.done && h.student === student && h.kind === body.kind && (h.ref ?? null) === ref);
+  if (open) return open;
+  const id = store.addHomework(coach, student, { kind: body.kind, ref, goal, note: body.note ? String(body.note).slice(0, 300) : null });
+  return withProgress(store, store.homework(id));
+});
+route('POST', /^\/api\/coach\/homework\/(\d+)\/delete$/, (m, _, __, user) => {
+  const coach = needCoach(user);
+  const hw = store.homework(Number(m[1]));
+  if (!hw || hw.coach !== coach) throw httpError(404, 'No such homework');
+  store.deleteHomework(hw.id);
+  return { ok: true };
+});
+route('GET', /^\/api\/homework$/, (_, __, ___, u) => studentHomework(store, need(u)));
+
+// Won positions from your own games, played out against Stockfish until you win them.
+route('GET', /^\/api\/convert\/next$/, (_, __, query, u) => {
+  const skip = Number(query.get('skip')) || null;
+  return store.nextWonPosition(need(u), { skip });
+});
+route('POST', /^\/api\/convert\/(\d+)$/, (m, body, __, user) => {
+  const u = need(user);
+  const id = Number(m[1]);
+  if (!store.wonPositions(u).some((p) => p.id === id)) throw httpError(404, 'Position not found');
+  const result = ['win', 'draw', 'loss'].includes(body.result) ? body.result : null;
+  if (!result) throw httpError(400, 'Result must be win, draw or loss');
+  store.recordConversion(u, id, result);
+  store.logActivity(u, 'convert');
+  return store.nextWonPosition(u, { skip: id });
 });
 
 route('GET', /^\/api\/puzzles\/next$/, (_, __, query, u) => {
@@ -345,7 +499,11 @@ route('POST', /^\/api\/public-puzzles\/install$/, () => {
 const threatCache = new Map();
 route('POST', /^\/api\/threat$/, async (_, body, __, user) => {
   need(user);
-  const fen = String(body.fen ?? '');
+  return threatFor(String(body.fen ?? ''));
+});
+
+/** What the opponent threatens in `fen` (as if you could pass): { inCheck, threat: { uci, line, cost } | null }. */
+async function threatFor(fen) {
   let me;
   try { me = new Chess(fen).turn(); } catch { throw httpError(400, 'Bad position'); }
   if (threatCache.has(fen)) return threatCache.get(fen);
@@ -367,6 +525,43 @@ route('POST', /^\/api\/threat$/, async (_, body, __, user) => {
   if (threatCache.size > 500) threatCache.delete(threatCache.keys().next().value);
   threatCache.set(fen, result);
   return result;
+}
+
+// ---- Ask GM: Stockfish's facts, put into words by an optional local model ----
+route('GET', /^\/api\/ask\/status$/, async () => ({ ...(await llmStatus()), url: llmConfig().url }));
+route('POST', /^\/api\/ask$/, async (_, body, __, user) => {
+  const u = need(user);
+  const fen = String(body.fen ?? '');
+  try { new Chess(fen); } catch { throw httpError(400, 'Bad position'); }
+  const question = String(body.question ?? '').trim().slice(0, 500);
+  if (!question) throw httpError(400, 'Ask a question');
+  const played = /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(body.played ?? '') ? body.played : null;
+  const top = await quickEval(fen, 300_000);
+  const lines = (top.lines ?? []).map((l) => ({ cp: scoreToCp(l.score), pv: l.pv }));
+  const asked = movesIn(fen, question);
+  if (played && !asked.some((a) => a.uci === played)) {
+    try { const m = new Chess(fen).move({ from: played.slice(0, 2), to: played.slice(2, 4), promotion: played[4] }); asked.unshift({ uci: played, san: m.san }); } catch { /* not legal here */ }
+  }
+  for (const a of asked.slice(0, 3)) {
+    const c = new Chess(fen);
+    c.move(a.san);
+    const terminal = c.isCheckmate() ? (c.turn() === 'w' ? -10000 : 10000) : c.isDraw() ? 0 : null;
+    if (terminal != null) { a.cp = terminal; a.pv = []; continue; }
+    const r = await quickEval(c.fen(), 200_000);
+    a.cp = r.cp;
+    a.pv = r.lines[0]?.pv ?? [];
+  }
+  const threat = (await threatFor(fen).catch(() => null))?.threat ?? null;
+  const { facts, sans } = buildFacts(fen, { lines, threat, asked: asked.slice(0, 3), played });
+  const status = await llmStatus();
+  if (!status.available) return { answer: null, facts, reason: status.reason };
+  const level = { beginner: 'beginner', club: 'club-level', advanced: 'advanced' }[levelFor(currentRating(u))] ?? 'beginner';
+  try {
+    const answer = await askModel(prompt({ facts, question, level }));
+    return { answer, facts, unverified: unverifiedMoves(answer, sans), model: status.model };
+  } catch (e) {
+    return { answer: null, facts, reason: e.message };
+  }
 });
 
 /** Material the side to move in `fen` gains over `line` (pawn 1, knight/bishop 3, rook 5, queen 9). */
@@ -444,7 +639,7 @@ route('POST', /^\/api\/lessons\/([\w-]+)$/, (m, body, _, user) => {
   const result = String(body.result);
   const prev = store.lessonProgress(u)[id] ?? {};
   const now = Date.now();
-  store.logActivity(u, 'lesson', now);
+  store.logActivity(u, 'lesson', now, id);
   if (result === 'learned') {
     // walked through once: drill it from memory in 10 minutes
     return store.saveLesson(u, id, { result, schedule: { dueAt: now + 10 * 60_000, intervalDays: 0, ease: prev.ease ?? 2.5, reps: prev.reps ?? 0, lapses: prev.lapses ?? 0 } });

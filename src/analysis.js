@@ -99,7 +99,7 @@ export async function analyseGame(game, engine, opts = {}, onProgress = () => {}
 
   const puzzles = [];
   const kept = [];
-  for (const m of moves) {
+  for (const m of o.puzzles === false ? [] : moves) { // puzzles: false skips the deep pass (rating baselines)
     if (!m.isUser || (m.classification !== 'mistake' && m.classification !== 'blunder')) continue;
     const deep = await engine.analyse(m.fenBefore, { nodes: o.puzzleNodes, multipv: 3 });
     if (!deep.lines.length) continue;

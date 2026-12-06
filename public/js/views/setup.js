@@ -167,6 +167,47 @@ function shareCard(state) {
     msg);
 }
 
+/** Ask GM: whether a local language model is there to put Stockfish's facts into words. */
+function askCard() {
+  const body = h('div.stack', h('p.small.muted', 'Checking…'));
+  api('/ask/status').then((s) => mount(body,
+    s.available
+      ? h('p', `On: questions about a position are answered in plain words by ${s.model}, running on this computer, from Stockfish's facts.`)
+      : h('p', `Off: ${s.reason} Questions are still answered with Stockfish's facts, just not in plain words.`),
+    s.available ? null : h('p.small.muted', 'To turn it on, install Ollama (ollama.com) on the computer that runs GM, then run: ollama pull qwen2.5:3b. GM finds it by itself. Already running llama.cpp, llama-swap, vLLM or LM Studio? Set GM_LLM_API=openai, GM_LLM_URL to its address and GM_LLM_MODEL to the model\'s name. GM_LLM=off turns it off.'),
+    h('p.small.muted', 'The model only rephrases what Stockfish found; any move it mentions that Stockfish didn\'t is flagged. Nothing is sent outside this computer.')))
+    .catch(() => mount(body, h('p.small.muted', 'Status unavailable.')));
+  return h('div.card.stack', h('h2', 'Ask GM'), body);
+}
+
+/** Coach mode for this profile, and whether coaches may see this player's progress. */
+function coachCard(state) {
+  const me = state.profiles?.find((p) => p.username === state.username);
+  if (!me) return null;
+  const msg = h('p.small');
+  const toggle = (key, checked, on, off) => {
+    const box = h('input', { type: 'checkbox', checked });
+    box.addEventListener('change', async () => {
+      try {
+        await api('/profiles/coach', { [key]: box.checked });
+        msg.textContent = box.checked ? on : off;
+        msg.className = 'small muted';
+      } catch (err) { msg.textContent = err.message; msg.className = 'small error'; box.checked = !box.checked; }
+    });
+    return box;
+  };
+  return h('div.card.stack',
+    h('h2', 'Coach mode'),
+    h('label.row', { style: 'gap:8px;align-items:flex-start' },
+      toggle('coach', me.coach, 'Coach mode is on: open it from Today.', 'Coach mode is off.'),
+      h('span', 'I coach the other players on this GM (a parent, a teacher, a club): see how they\'re doing and set them homework.')),
+    state.profiles.length > 1 ? h('label.row', { style: 'gap:8px;align-items:flex-start' },
+      toggle('shareCoach', me.share_coach, 'Coaches on this GM can see your progress.', 'Coaches can no longer see your progress.'),
+      h('span', 'Let coaches on this GM see my progress (skills, hung pieces, streak) and give me homework.')) : null,
+    me.coach ? h('a.btn', { href: '#/coach', style: 'align-self:flex-start' }, 'Open coach mode') : null,
+    msg);
+}
+
 /** Exports for the current player, and a full backup when not on the shared home network. */
 function dataCard(state) {
   if (!state.username) return null;
@@ -283,6 +324,8 @@ export async function render(main, { state }) {
     pinCard(state),
     reminderCard(state),
     shareCard(state),
+    coachCard(state),
+    askCard(),
     dataCard(state),
   ));
 

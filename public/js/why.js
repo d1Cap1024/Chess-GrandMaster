@@ -212,3 +212,27 @@ export function whyItWorks(fen, line, { maxPlies = 8, threatUci = null } = {}) {
   if (gain >= 1 && sans.length > 1) reasons.push(`After ${sans.join(' ')}, you've won ${amount(gain)}.`);
   return reasons;
 }
+
+/**
+ * Did this move leave a piece (knight or more) where it can be taken? Returns { square, type } or null.
+ * A piece that just captured something worth as much is not counted: that is a trade, not a hung piece.
+ */
+export function hangs(fenBefore, uci) {
+  const chess = new Chess(fenBefore);
+  const me = chess.turn();
+  const m = play(chess, uci);
+  if (!m || chess.isCheckmate()) return null;
+  return loosePieces(chess, me).find((p) => VALUE[p.type] >= 3
+    && !(p.square === m.to && m.captured && VALUE[m.captured] >= VALUE[m.piece])) ?? null;
+}
+
+/** A word of encouragement for good technique when you're ahead: trading pieces. Or null. */
+export function aheadNote(fenBefore, uci) {
+  const chess = new Chess(fenBefore);
+  const me = chess.turn();
+  const lead = material(chess, me) - material(chess, other(me));
+  const m = play(chess, uci);
+  if (!m || lead < 2 || !m.captured) return null;
+  if (VALUE[m.captured] >= 3 && VALUE[m.captured] === VALUE[m.piece]) return `Good: you traded ${PIECE[m.piece]}s while ahead. Fewer pieces left means fewer tricks for them.`;
+  return null;
+}

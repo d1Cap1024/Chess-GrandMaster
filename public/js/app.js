@@ -12,6 +12,8 @@ const VIEWS = {
   openings: () => import('./views/openings.js'),
   play: () => import('./views/play.js'),
   setup: () => import('./views/setup.js'),
+  safe: () => import('./views/safe.js'),
+  coach: () => import('./views/coach.js'),
 };
 
 const main = document.getElementById('view');
@@ -25,7 +27,7 @@ async function router() {
   cleanup = null;
   const [path, qs = ''] = location.hash.replace(/^#\/?/, '').split('?');
   const [name, ...rest] = path.split('/');
-  const tab = { game: 'games', openings: 'learn' }[name] ?? name;
+  const tab = { game: 'games', openings: 'learn', safe: 'train', coach: '' }[name] ?? name;
   for (const a of document.querySelectorAll('nav a, a.settings')) {
     a.classList.toggle('active', a.getAttribute('href').replace(/^#\/?/, '') === tab);
   }

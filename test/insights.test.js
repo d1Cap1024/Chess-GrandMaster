@@ -9,7 +9,7 @@ test('losing on time is flagged even before any analysis', () => {
   assert.equal(recs[0].kind, 'timeouts');
   assert.equal(recs[0].title, '60% of your losses are on time');
   assert.match(recs[0].detail, /21s per opening move/);
-  assert.equal(recs[0].link.href, '#/learn');
+  assert.equal(recs[0].link.href, '#/play?clock=usual');
 });
 
 test('no time advice when few losses are on time', () => {

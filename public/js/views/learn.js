@@ -11,6 +11,7 @@ export async function render(main, ctx) {
   if (kind === 'line') return drillLine(main, OPENINGS.find((o) => o.id === id));
   if (kind === 'pos') return practisePosition(main, POSITIONS.find((p) => p.id === id));
   if (kind === 'principles') return principlesGame(main, ctx);
+  if (kind === 'prep') return (await import('./prep.js')).render(main, ctx);
   return index(main, ctx);
 }
 
@@ -95,6 +96,11 @@ async function index(main, ctx) {
       h('p.small.muted', 'Play the first ten moves of a game against Stockfish. After each move GM tells you which principle it follows or breaks, and catches pieces left hanging. No moves to memorise.'),
       level === 'beginner' ? h('div.stack', PRINCIPLES.map(([t, d]) => h('div', h('strong', t), h('p.small.muted', { style: 'margin:0' }, d)))) : null,
       h('div.row', h('a.btn', { href: '#/learn/principles' }, 'Play as White'), h('a.btn', { href: '#/learn/principles?side=b' }, 'Play as Black'))),
+
+    h('div.card.stack',
+      h('h2', 'Your opening prep'),
+      h('p.small.muted', 'What players at your level really answer to the moves you play (from thousands of rated Lichess games at your level), the best reply to each, and the traps most of them fall into.'),
+      h('div.row', h('a.btn', { href: '#/learn/prep?color=w' }, 'As White'), h('a.btn', { href: '#/learn/prep?color=b' }, 'As Black'))),
 
     groups.map((g) => h('div.card.stack',
       h('h2', g === 'White' ? 'Your openings as White' : `As Black — ${g.replace('Black vs ', 'against ')}`),

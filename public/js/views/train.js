@@ -6,6 +6,7 @@ import { h, mount, moveNumber, colorName, pct, SYMBOL, TAG_LABEL, CLOCK_LABEL } 
 import { createBoard, linePlayer, arrow, Chess } from '../board.js';
 import { consequence, clue } from '../explain.js';
 import { threatQuestion, whyItWorks } from '../why.js';
+import { askPanel } from '../ask.js';
 
 const PHASES = ['opening', 'middlegame', 'endgame'];
 const TIMES = [15, 30, 60];
@@ -334,6 +335,11 @@ export async function render(main, { params, state }) {
       mount(lines, h('div.card.stack', bestPlayer.el), h('div.card.stack', refPlayer.el));
       board.show(p.fen, { shapes: [arrow(best.uci[0], 'green'), arrow(p.played_uci, 'red')] });
     }
+    const playedHere = isPublic ? null : p.played_uci;
+    lines.append(askPanel(() => ({
+      fen: p.fen, played: playedHere,
+      suggestions: [`Why is ${best.san[0]} best?`, ...(isPublic ? [] : [`Why is ${p.played_san} bad?`]), ...(san && san !== best.san[0] ? [`Why not ${san}?`] : [])],
+    })));
     document.getElementById('next-btn')?.focus({ preventScroll: true });
     feedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }

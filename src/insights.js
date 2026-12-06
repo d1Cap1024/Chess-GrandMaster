@@ -167,7 +167,7 @@ export function recommend({ games, byPhase, byClock, tags, openings, endings = [
       title: `${Math.round((100 * onTime) / losses)}% of your losses are on time`,
       detail: `${onTime} of ${losses} losses ended with your clock running out${opening ? `; you spend about ${Math.round(opening.seconds)}s per opening move` : ''}.`,
       advice: 'Play your opening from memory (drill your lines in Learn), move quickly unless something just changed (a capture, check or threat), and practise with a clock in Play. If the clock keeps deciding games, play a time control with increment for a while.',
-      link: { href: '#/learn', label: 'Learn your openings' },
+      link: { href: '#/play?clock=usual', label: 'Practise with your clock' },
       weight: 100 * (onTime / losses),
     });
   }
@@ -214,6 +214,7 @@ export function recommend({ games, byPhase, byClock, tags, openings, endings = [
       kind: 'tag', key: t.tag, title: info.title,
       detail: `${t.n} of your mistake puzzles (${Math.round((100 * t.n) / Math.max(1, totalTagged))}% of tags) are like this.`,
       advice: info.advice, train: { tag: t.tag }, weight: t.n,
+      link: t.tag === 'threw-away-win' ? { href: '#/play?convert=1', label: 'Win your won positions' } : undefined,
     });
   }
 

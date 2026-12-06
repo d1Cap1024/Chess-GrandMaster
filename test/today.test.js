@@ -68,7 +68,7 @@ test('today counts puzzles, timed ones and lessons since midnight', () => {
   store.recordAttempt(p.id, { correct: false, schedule: sched, now: at(9) }); // yesterday
   store.recordPublicAttempt('tester', 'X1', { correct: true, schedule: sched, mode: 'timed', now: at(10, 9) });
   store.logActivity('tester', 'lesson', at(10, 10));
-  assert.deepEqual(todayCounts(store, 'tester', NOW), { puzzles: 2, solved: 2, timed: 2, lessons: 1 });
+  assert.deepEqual(todayCounts(store, 'tester', NOW), { puzzles: 2, solved: 2, timed: 2, lessons: 1, safe: 0, play: 0, convert: 0 });
 });
 
 test('the last game shows its biggest errors, linked to their puzzles', () => {

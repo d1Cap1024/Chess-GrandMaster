@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.4.0
+
+A coach that knows how players at each rating really play, and training that turns into results in your real games:
+
+- **Your skills** (Insights): seven habits (keeping your pieces safe, spotting free material, finishing mates,
+  avoiding blunders, the opening, the clock, winning won games) measured from your games and placed among rated rapid
+  players at each rating, from the Lichess open database, with the next level's number as your target.
+  `npm run baselines` rebuilds the data.
+- **A routine that coaches**: Today plans the day around your two weakest skills, with the drill for each.
+- **Is it safe?** (Train): moves from your games, judged as fast as you can: does it leave a piece to be taken?
+- **Your opening prep** (Learn): what players at your level answer to your moves, what you've faced, how you scored,
+  which answers you can punish, and the traps your level falls into.
+- **A human-like sparring partner** (Play, the new default): opens with your own opponents' moves (and the ones that
+  caught you) and what players at its rating play, then chooses among Stockfish's top moves the way a player at its
+  level would.
+- **Coach mode**: a parent, teacher or club sees each student's progress and sets homework that shows on the
+  student's Today and ticks itself off.
+- **Ask GM**: questions about a position, answered from Stockfish's facts; in plain words when an optional language
+  model runs on the same computer (Ollama, or any OpenAI-compatible server such as llama.cpp). Moves the model names
+  that Stockfish didn't check are flagged. GM never sends anything elsewhere.
+- **Pieces left hanging per game**, this week against last on Today and week by week in Insights, with links to the
+  latest ones.
+- **Find your own mistakes first**: after a game, flag the moves you suspect before GM shows the engine's verdict,
+  then see what you found, missed or flagged wrongly.
+- **Win your won positions** (Play): positions from your games where you were winning and it slipped away, played out
+  against Stockfish until you win them.
+- **Play** presets the clock to the time control you play most, can stop you only when you leave a piece hanging,
+  and shows where your time went after each timed game.
+
 ## 0.3.0
 
 Understanding over memorising:

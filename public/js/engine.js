@@ -45,5 +45,36 @@ export class BrowserEngine {
     this.queue = p.catch(() => {});
     return p;
   }
+  /**
+   * The top `k` moves with scores for the side to move (centipawns; mates as ±(10000 − n)).
+   * Resolves [{ uci, cp }] best first.
+   */
+  searchMulti(fen, go, k = 6) {
+    const run = async () => {
+      const lines = new Map();
+      this.listener = (line) => {
+        if (!line.startsWith('info ') || /bound/.test(line)) return;
+        const pv = line.match(/ pv (\S+)/);
+        const s = line.match(/ score (cp|mate) (-?\d+)/);
+        if (!pv || !s) return;
+        const idx = Number(line.match(/ multipv (\d+)/)?.[1] ?? 1);
+        const v = Number(s[2]);
+        lines.set(idx, { uci: pv[1], cp: s[1] === 'mate' ? Math.sign(v || 1) * (10000 - Math.abs(v)) : v });
+      };
+      this.send(`setoption name MultiPV value ${k}`);
+      this.send(`position fen ${fen}`);
+      const done = this.wait('bestmove');
+      this.send(`go ${go}`);
+      await done;
+      this.listener = null;
+      this.send('setoption name MultiPV value 1');
+      // a lower line can still hold an older copy of a move that has since moved up: keep each move once
+      return [...lines.entries()].sort((a, b) => a[0] - b[0]).map(([, l]) => l)
+        .filter((l, i, all) => all.findIndex((x) => x.uci === l.uci) === i);
+    };
+    const p = this.queue.then(run);
+    this.queue = p.catch(() => {});
+    return p;
+  }
   quit() { this.worker.terminate(); }
 }

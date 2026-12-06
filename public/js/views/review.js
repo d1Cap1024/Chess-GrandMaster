@@ -4,10 +4,11 @@ import { h, mount, pct, fmtDate, moveNumber, SYMBOL, CLOCK_LABEL } from '../dom.
 import { createBoard, arrow, Chess } from '../board.js';
 import { evalGraph } from '../charts.js';
 import { winPercent } from '../eval.js';
+import { askPanel } from '../ask.js';
 
 export async function render(main, { rest, params }) {
   const id = decodeURIComponent(rest[0] ?? '');
-  const { game, moves: rows } = await api(`/games/${encodeURIComponent(id)}`);
+  const { game, moves: rows, selfReview } = await api(`/games/${encodeURIComponent(id)}`);
 
   const chess = new Chess();
   chess.loadPgn(game.pgn);
@@ -16,6 +17,10 @@ export async function render(main, { rest, params }) {
   const byPly = new Map(rows.map((r) => [r.ply, r]));
   const analysed = rows.length > 0;
   const n = history.length;
+  // "Find your mistakes first": the engine's verdict stays hidden until you've flagged the moves you suspect
+  const guessing = analysed && params.get('guess') === '1';
+  const flagged = new Set(); // a retry starts from scratch
+  const isMine = (ply) => (ply % 2 === 0) === (game.user_color === 'w');
 
   let idx = Math.min(n, Math.max(0, Number(params.get('ply') ?? -1) + 1));
   const board = createBoard({ orientation: game.user_color });
@@ -24,16 +29,16 @@ export async function render(main, { rest, params }) {
   const list = h('div.moves');
   for (let ply = 0; ply < n; ply++) {
     if (ply % 2 === 0) list.append(h('span.num', `${ply / 2 + 1}.`));
-    const r = byPly.get(ply);
+    const r = guessing ? null : byPly.get(ply);
     const sym = r && SYMBOL[r.classification];
     const btn = h('button', { onclick: () => go(ply + 1) }, history[ply].san,
-      sym ? h(`span.sym.cls.${r.classification}`, sym) : null);
+      sym ? h(`span.sym.cls.${r.classification}`, sym) : null, flagged.has(ply) ? ' 🚩' : null);
     if (r?.is_user && sym && r.classification !== 'inaccuracy') btn.style.fontWeight = '600';
     buttons.push(btn);
     list.append(btn);
   }
 
-  const win = analysed
+  const win = analysed && !guessing
     ? fens.map((_, i) => winPercent(i < n ? byPly.get(i)?.eval_before : byPly.get(n - 1)?.eval_after) ?? 50)
     : null;
   const graph = win ? evalGraph(win, { onClick: (i) => go(i), current: idx }) : null;
@@ -67,18 +72,72 @@ export async function render(main, { rest, params }) {
           h('button.btn', { onclick: () => go(idx + 1), 'aria-label': 'Forward' }, '▶'),
           h('button.btn', { onclick: () => go(n), 'aria-label': 'End' }, '⏭'),
           h('span.small.muted.hide-sm', '← → keys'))),
-      h('div.side', analyseBtn, info, h('div.card', list)))));
+      h('div.side', analyseBtn, guessing ? null : resultCard(), info,
+        analysed && !guessing ? askPanel(() => {
+          const next = history[idx];
+          const r = next ? byPly.get(idx) : null;
+          const bad = r && ['mistake', 'blunder', 'inaccuracy'].includes(r.classification);
+          return {
+            fen: fens[idx], played: next ? next.from + next.to + (next.promotion ?? '') : null,
+            suggestions: [...(next ? [bad ? `Why is ${next.san} a ${r.classification}?` : `Was ${next.san} good?`] : []), 'What should I do here?', 'What is my opponent threatening?'],
+          };
+        }) : null,
+        h('div.card', list)))));
+
+  /** How your own search went, once you've done it. */
+  function resultCard() {
+    if (!selfReview) return null;
+    const { score, found, near, missed, extra } = selfReview;
+    const link = (ply, text) => h('button.btn', { type: 'button', onclick: () => go(ply + 1) }, text ?? `${moveNumber(ply)} ${history[ply]?.san ?? ''}`);
+    return h('div.card.stack',
+      h('h3', { style: 'margin:0' }, score.total ? `You found ${score.found} of ${score.total} mistakes yourself` : 'The engine found no mistakes or blunders in this game'),
+      found.length || near.length ? h('div.stack', { style: 'gap:4px' },
+        h('p.small.ok', { style: 'margin:0' }, '✓ Found'),
+        h('div.row', found.map((p) => link(p)), near.map((p) => link(p, `${moveNumber(p)} ${history[p]?.san} (one move off)`)))) : null,
+      missed.length ? h('div.stack', { style: 'gap:4px' },
+        h('p.small.cls.blunder', { style: 'margin:0' }, '✗ Missed: look at these again'),
+        h('div.row', missed.map((p) => link(p)))) : null,
+      extra.length ? h('p.small.muted', { style: 'margin:0' }, `Also flagged: ${extra.map((x) => `${moveNumber(x.ply)} ${x.san} (${x.classification === 'inaccuracy' ? 'only an inaccuracy' : 'fine'})`).join(', ')}.`) : null,
+      h('div.row', h('a.btn', { href: `#/game/${encodeURIComponent(game.id)}?guess=1` }, 'Try again')));
+  }
+
+  function guessPanel() {
+    const last = idx > 0 ? idx - 1 : null;
+    const mineLast = last != null && isMine(last);
+    const flags = [...flagged].sort((a, b) => a - b);
+    mount(info,
+      h('p', { style: 'margin:0' }, h('strong', 'Find your mistakes first. '), 'Step through the game and flag the moves where you think you went wrong. The engine\'s verdict stays hidden until you check.'),
+      last == null
+        ? h('p.small.muted', 'Start position. Step forward with ▶ or tap a move.')
+        : h('div.row', h('strong', `${moveNumber(last)} ${history[last].san}`), h('span.badge', mineLast ? 'you' : 'opponent')),
+      mineLast ? h(`button.btn${flagged.has(last) ? '.primary' : ''}`, { type: 'button', onclick: () => toggleFlag(last) },
+        flagged.has(last) ? '🚩 Flagged: tap to unflag' : '🚩 I think this was a mistake') : null,
+      h('p.small.muted', { style: 'margin:0' }, flags.length ? `Your flags: ${flags.map((p) => `${moveNumber(p)} ${history[p].san}`).join(', ')}` : 'No flags yet.'),
+      h('button.btn.primary', { type: 'button', onclick: submit, style: 'align-self:flex-start' }, flags.length ? 'Check my answers' : 'I found no mistakes: check'));
+  }
+  function toggleFlag(ply) {
+    if (flagged.has(ply)) flagged.delete(ply); else flagged.add(ply);
+    buttons[ply].textContent = `${history[ply].san}${flagged.has(ply) ? ' 🚩' : ''}`;
+    guessPanel();
+  }
+  async function submit(e) {
+    e.target.disabled = true;
+    const r = await api(`/games/${encodeURIComponent(game.id)}/self-review`, { picks: [...flagged] });
+    const first = [...r.missed, ...r.found, ...r.near].sort((a, b) => a - b)[0];
+    location.hash = `#/game/${encodeURIComponent(game.id)}${first != null ? `?ply=${first}` : ''}`;
+  }
 
   function go(i) {
     idx = Math.max(0, Math.min(n, i));
     const last = idx > 0 ? history[idx - 1] : null;
     const here = byPly.get(idx); // engine view of the position on the board
-    const shapes = here?.best_uci ? [arrow(here.best_uci, 'blue')] : [];
+    const shapes = here?.best_uci && !guessing ? [arrow(here.best_uci, 'blue')] : [];
     board.show(fens[idx], { lastMove: last ? last.from + last.to : undefined, shapes });
     buttons.forEach((b, j) => b.classList.toggle('current', j === idx - 1));
     buttons[idx - 1]?.scrollIntoView({ block: 'nearest' });
     graph?.setCurrent(idx);
 
+    if (guessing) return guessPanel();
     const prev = byPly.get(idx - 1);
     if (!last) {
       mount(info, h('p.muted', 'Start position. Step through with the arrows or click a move.'));

@@ -91,8 +91,11 @@ export class Engine {
       this.listener = null;
       return {
         bestmove: best === '(none)' ? null : best,
+        // when the node limit stops a search mid-depth, a lower line can still hold an older copy of a move
+        // that has since moved up: keep each first move once, at its best rank
         lines: [...lines.values()]
           .sort((a, b) => a.multipv - b.multipv)
+          .filter((l, i, all) => !l.pv[0] || all.findIndex((x) => x.pv[0] === l.pv[0]) === i)
           .map((l) => ({ score: toWhitePov(l.score, sideToMove), pv: l.pv, depth: l.depth })),
       };
     };
