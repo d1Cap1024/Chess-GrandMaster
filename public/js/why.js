@@ -45,7 +45,7 @@ export function passFen(fen) {
 }
 
 /** Enemy pieces the piece on `square` attacks that it could win (or the king, if it gives check). */
-function targetsFrom(chess, square) {
+export function targetsFrom(chess, square) {
   const mover = chess.get(square);
   if (!mover) return [];
   const victim = other(mover.color);
@@ -94,17 +94,53 @@ export function describeThreat(fen, uci, line = null) {
   const next = line?.length > 1 ? followUp(new Chess(chess.fen()), line, m.color) : null;
   if (next) return { kind: next.kind, text: `${m.san}, ${next.text}` };
   if (chess.inCheck()) return { kind: 'check', text: `Check with ${m.san}` };
-  return { kind: 'move', text: `${m.san}, setting something up` };
+  return { kind: 'move', text: quietText(chess, m) };
+}
+
+const near = (sq) => {
+  const out = [];
+  for (let df = -1; df <= 1; df++) for (let dr = -1; dr <= 1; dr++) {
+    const f = sq.charCodeAt(0) + df;
+    const r = Number(sq[1]) + dr;
+    if ((df || dr) && f >= 97 && f <= 104 && r >= 1 && r <= 8) out.push(String.fromCharCode(f) + r);
+  }
+  return out;
+};
+
+/**
+ * A quiet move in concrete words (what it eyes, or where it goes), so a real quiet threat and a harmless
+ * quiet move read alike in the threat question. `chess` is the position after the move `m`.
+ */
+function quietText(chess, m) {
+  const victim = other(m.color);
+  const eyed = piecesOf(chess, victim).filter((p) => p.type !== 'k' && p.type !== 'p'
+    && chess.attackers(p.square, m.color).includes(m.to)).sort((a, b) => VALUE[b.type] - VALUE[a.type]);
+  if (eyed.length) return `${m.san}, eyeing your ${PIECE[eyed[0].type]} on ${eyed[0].square}`;
+  const king = piecesOf(chess, victim).find((p) => p.type === 'k')?.square;
+  if (king && near(king).some((sq) => chess.attackers(sq, m.color).includes(m.to))) return `${m.san}, eyeing the squares next to your king`;
+  if (m.flags.includes('k') || m.flags.includes('q')) return `${m.san}, castling`;
+  if (m.piece === 'p') return `${m.san}, pushing the ${m.to[0]}-pawn to ${m.to}`;
+  return `${m.san}, bringing the ${PIECE[m.piece]} to ${m.to}`;
 }
 
 export const NO_THREAT = 'Nothing serious: you can look for your own best move';
 
-/** Would this opponent move clearly win something? Used to keep real threats out of the wrong answers. */
+/**
+ * Is this opponent move a real threat in itself? Mate, a capture that wins material once the exchanges are
+ * played out, or a move after which something of yours can be won (the moved piece attacks it, or it was
+ * uncovered). Used to keep real threats out of the wrong answers.
+ */
 function looksDangerous(fen, m) {
-  if (m.captured && (VALUE[m.captured] > VALUE[m.piece] || !new Chess(fen).isAttacked(m.to, other(m.color)))) return true;
   const chess = new Chess(fen);
+  const victim = other(m.color);
+  const looseBefore = new Set(loosePieces(chess, victim).map((p) => p.square));
   play(chess, uciOf(m));
-  return chess.isCheckmate() || targetsFrom(chess, m.to).filter((t) => t.type !== 'k').length >= 2;
+  if (chess.isCheckmate()) return true;
+  if (m.captured && VALUE[m.captured] - exchange(chess, m.to) > 0) return true;
+  // a piece that can simply be taken back threatens nothing (you take it first)
+  if (m.piece !== 'k' && exchange(chess, m.to) >= VALUE[m.piece] && !chess.inCheck()) return false;
+  if (targetsFrom(chess, m.to).some((t) => t.type !== 'k')) return true;
+  return loosePieces(chess, victim).some((p) => !looseBefore.has(p.square));
 }
 
 function shuffle(xs, rand) {
@@ -126,18 +162,30 @@ export function threatQuestion(fen, threatUci, { rand = Math.random, line = null
   if (!answer) return null;
   const chess = new Chess(pass);
   const seen = new Set([answer.text]);
-  const wrong = [];
-  // plausible-looking but harmless captures and checks first, then other moves
+  // harmless moves only (no capture that wins, no attack on something they could win, no mate), and none
+  // that even reads like one (an attack on a piece that can just take the attacker is still worded as an attack):
+  // plausible-looking captures and checks first, then quiet moves, phrased as concretely as a quiet threat
   const moves = chess.moves({ verbose: true }).filter((m) => uciOf(m) !== threatUci && !looksDangerous(pass, m));
   const loud = moves.filter((m) => m.captured || m.san.includes('+')).sort((a, b) => (VALUE[b.captured] ?? 0) - (VALUE[a.captured] ?? 0));
-  for (const m of [...loud, ...shuffle(moves.filter((m) => !loud.includes(m)), rand)]) {
-    if (wrong.length >= 2) break;
-    const d = describeThreat(pass, uciOf(m));
-    // vague quiet moves ("setting something up") make poor wrong answers: they teach nothing
-    if (d && !seen.has(d.text) && d.kind !== 'mate' && d.kind !== 'move') { seen.add(d.text); wrong.push(d.text); }
-  }
+  const describeAll = (ms) => ms.map((m) => describeThreat(pass, uciOf(m))).filter((d) => d && !['mate', 'attack', 'fork'].includes(d.kind) && !seen.has(d.text) && seen.add(d.text));
+  const loudD = describeAll(loud).map((d) => d.text);
+  const quietD = describeAll(shuffle(moves.filter((m) => !loud.includes(m)), rand)).map((d) => d.text);
+  // a quiet answer gets a quiet wrong answer beside it, so the phrasing alone doesn't give it away
+  const wrong = answer.kind === 'move' || answer.kind === 'wins' || answer.kind === 'mating'
+    ? [...quietD.slice(0, 1), ...loudD, ...quietD.slice(1)].slice(0, 2)
+    : [...loudD, ...quietD].slice(0, 2);
   if (threatUci) wrong.push(NO_THREAT);
   return { options: shuffle([answer.text, ...wrong], rand), answer: answer.text, threat: answer };
+}
+
+/** Does the side to move have a checkmate in one? */
+function mateInOne(chess) {
+  return chess.moves({ verbose: true }).some((m) => {
+    chess.move(m);
+    const mate = chess.isCheckmate();
+    chess.undo();
+    return mate;
+  });
 }
 
 function amount(points) {
@@ -199,18 +247,61 @@ export function whyItWorks(fen, line, { maxPlies = 8, threatUci = null } = {}) {
       ? `It moves your ${PIECE[saved.type]} out of danger.`
       : `It protects your ${PIECE[saved.type]} on ${saved.square}, which they were about to win.`);
   }
+  const pass = passFen(fen);
   if (threatUci) {
-    const pass = passFen(fen);
     const threat = pass && describeThreat(pass, threatUci);
     const still = new Chess(afterFirst.fen());
     const replay = play(still, threatUci);
     if (threat?.kind === 'mate' && !(replay && still.isCheckmate())) reasons.push('It stops their checkmate threat.');
+  } else if (pass && mateInOne(new Chess(pass)) && !mateInOne(new Chess(afterFirst.fen()))) {
+    // no engine threat given (think-first was off): if you passed, would they mate at once?
+    reasons.push('It stops their checkmate threat.');
   }
   if (!reasons.length && afterFirst.inCheck()) reasons.push(`${first.san} is check, so they have to deal with it first.`);
 
   const gain = material(chess, me) - material(chess, them) - startDiff;
   if (gain >= 1 && sans.length > 1) reasons.push(`After ${sans.join(' ')}, you've won ${amount(gain)}.`);
   return reasons;
+}
+
+const captureRank = (m) => (m.piece === 'k' ? 100 : VALUE[m.piece]);
+
+/**
+ * What the side to move wins by capturing on `square`, with both sides then trading off there with their
+ * cheapest legal capture and free to stop at any point (a static exchange). Legal moves only, so a pinned
+ * piece or a side in check can't take.
+ */
+function exchange(chess, square) {
+  const caps = chess.moves({ verbose: true }).filter((m) => m.to === square && m.captured);
+  if (!caps.length) return 0;
+  const m = caps.reduce((a, b) => (captureRank(b) < captureRank(a) ? b : a));
+  chess.move(m);
+  const gain = VALUE[m.captured] - exchange(chess, square);
+  chess.undo();
+  return Math.max(0, gain);
+}
+
+/**
+ * Can the opponent win a knight or more right after this move? Their legal captures are played out as
+ * exchanges on that square; one that comes out at least two points ahead counts (a minor piece for a pawn,
+ * a rook for a minor piece, anything undefended). Taking back what the move itself just captured is a
+ * trade, not a loss. Returns { square, type, take: { uci, san }, gain } (the best such capture) or null.
+ */
+export function losesPiece(fenBefore, uci) {
+  const chess = new Chess(fenBefore);
+  const m = play(chess, uci);
+  if (!m || chess.isGameOver()) return null;
+  let best = null;
+  for (const t of chess.moves({ verbose: true })) {
+    if (!t.captured || VALUE[t.captured] < 3) continue;
+    chess.move(t);
+    let gain = VALUE[t.captured] - exchange(chess, t.to);
+    chess.undo();
+    if (t.to === m.to && m.captured) gain -= VALUE[m.captured];
+    if (gain < 2) continue;
+    if (!best || gain > best.gain || (gain === best.gain && captureRank(t) < captureRank(best.t))) best = { t, gain };
+  }
+  return best && { square: best.t.to, type: best.t.captured, take: { uci: best.t.from + best.t.to, san: best.t.san }, gain: best.gain };
 }
 
 /**

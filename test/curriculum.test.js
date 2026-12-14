@@ -18,6 +18,11 @@ test('positions are legal, side to move is the learner, ids are unique', () => {
     const chess = new Chess(p.fen);
     assert.equal(chess.turn(), p.side, p.id);
     assert.ok(!chess.isGameOver(), p.id);
+    // chess.js accepts a FEN where the side not to move is in check; Stockfish refuses it
+    const flipped = p.fen.split(' ');
+    flipped[1] = flipped[1] === 'w' ? 'b' : 'w';
+    flipped[3] = '-';
+    assert.ok(!new Chess(flipped.join(' ')).inCheck(), `${p.id}: the side not to move is in check`);
   }
   assert.equal(new Set(ALL_LESSON_IDS).size, ALL_LESSON_IDS.length);
 });

@@ -11,6 +11,7 @@ import { streak, todayCounts, lastGame, nextLine, rivals, todayReport, firstTrai
 import { encrypt, vapidKeys, vapidHeader, isPushEndpoint } from '../src/push.js';
 import { dailyBackup, gamesPgn, puzzlesPgn } from '../src/backup.js';
 import { foolsMate } from './fixtures.js';
+import { knownPositions, positionKey } from '../src/sparring.js';
 
 const at = (d, h = 15) => new Date(2026, 11, d, h, 0).getTime(); // local time, December 2026
 const NOW = at(10);
@@ -62,13 +63,34 @@ test('streaks count days in a row, and stay alive until today ends', () => {
 
 test('today counts puzzles, timed ones and lessons since midnight', () => {
   const { store } = analysedStore();
-  const p = store.nextPuzzle('tester', { now: NOW });
+  // A new puzzle is due from when it was made (the real clock), not from the test's fixed NOW, so ask for it
+  // without a date: nextPuzzle({ now: NOW }) finds nothing once the real date is past NOW.
+  const p = store.nextPuzzle('tester');
   const sched = { dueAt: NOW, intervalDays: 0, ease: 2.5, reps: 1, lapses: 0 };
   store.recordAttempt(p.id, { correct: true, schedule: sched, mode: 'clock', now: at(10, 8) });
   store.recordAttempt(p.id, { correct: false, schedule: sched, now: at(9) }); // yesterday
+  store.replacePublicPuzzles([{ id: 'X1', fen: 'x', moves: 'e2e4', rating: 1000, themes: 'mateIn1 short', popularity: 90, url: null }]);
   store.recordPublicAttempt('tester', 'X1', { correct: true, schedule: sched, mode: 'timed', now: at(10, 9) });
-  store.logActivity('tester', 'lesson', at(10, 10));
-  assert.deepEqual(todayCounts(store, 'tester', NOW), { puzzles: 2, solved: 2, timed: 2, lessons: 1, safe: 0, play: 0, convert: 0 });
+  store.logActivity('tester', 'lesson', at(10, 10), 'w-italian');
+  store.logActivity('tester', 'principles', at(10, 11));
+  assert.deepEqual(todayCounts(store, 'tester', NOW), {
+    puzzles: 2, solved: 2, timed: 2, lessons: 2, safe: 0, play: 0, convert: 0, principles: 1, prep: 0,
+    // the own puzzle is tagged allowed-mate; the Lichess one trains mates (mateIn1 is a missed-mate theme)
+    byTag: { 'allowed-mate': 1, 'missed-mate': 1 }, byTheme: { mateIn1: 1, short: 1 }, byLesson: { 'w-italian': 1 },
+  });
+});
+
+test('a focus on one kind of puzzle counts only those, and a lesson only itself', () => {
+  const { store } = analysedStore();
+  const sched = { dueAt: NOW, intervalDays: 0, ease: 2.5, reps: 1, lapses: 0 };
+  const p = store.nextPuzzle('tester');
+  for (let i = 0; i < 5; i++) store.recordAttempt(p.id, { correct: true, schedule: sched, now: at(10, 8) });
+  store.logActivity('tester', 'lesson', at(10, 9), 'w-london');
+  const done = todayCounts(store, 'tester', NOW);
+  assert.equal(done.puzzles, 5);
+  assert.equal(done.byTag['missed-capture'] ?? 0, 0); // five puzzles, none of them missed captures
+  assert.equal(done.principles, 0); // a line drill is not the opening principles game
+  assert.equal(done.byLesson['w-italian'] ?? 0, 0);
 });
 
 test('the last game shows its biggest errors, linked to their puzzles', () => {
@@ -207,4 +229,15 @@ test('games and puzzles export as PGN other chess programs can read', () => {
   assert.equal(chess.getHeaders().FEN, 'rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2');
   assert.deepEqual(chess.history(), ['e4', 'Qh4+']);
   assert.match(pgn, /In the game g4 was played/);
+});
+
+test('knownPositions finds your blunder positions in the real database, and only yours', () => {
+  const { store } = analysedStore();
+  const fen = 'rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2';
+  const known = knownPositions(store, 'tester');
+  assert.equal(known.length, 1);
+  assert.equal(known[0].fenKey, positionKey(fen));
+  assert.equal(known[0].played_san, 'g4');
+  store.addProfile('someone');
+  assert.deepEqual(knownPositions(store, 'someone'), []);
 });

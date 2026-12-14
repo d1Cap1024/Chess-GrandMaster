@@ -74,6 +74,10 @@ CREATE TABLE IF NOT EXISTS self_reviews (
   username TEXT NOT NULL, game_id TEXT NOT NULL, picks TEXT NOT NULL, found INT, total INT, at INT,
   PRIMARY KEY (username, game_id)
 );
+CREATE TABLE IF NOT EXISTS attempt_ids (
+  username TEXT NOT NULL, id TEXT NOT NULL, at INT NOT NULL, result TEXT NOT NULL, PRIMARY KEY (username, id)
+);
+CREATE INDEX IF NOT EXISTS attempt_ids_at ON attempt_ids (at);
 CREATE TABLE IF NOT EXISTS push_subs (
   endpoint TEXT PRIMARY KEY, username TEXT NOT NULL, p256dh TEXT NOT NULL, auth TEXT NOT NULL,
   hour INT NOT NULL DEFAULT 19, created_at INT, last_sent_day TEXT
@@ -306,14 +310,32 @@ export class Store {
       FROM puzzles p JOIN games g ON g.id = p.game_id WHERE g.username = ?`).get(now, username);
   }
 
+  /**
+   * Record an answer to one of your puzzles. An answer older than the latest one recorded (sent late from
+   * a device that was offline) is kept for the history but doesn't overwrite the newer schedule.
+   */
   recordAttempt(puzzleId, { correct, ms, moveUci, schedule, mode = null, now = Date.now() }) {
     this.tx(() => {
+      const latest = this.db.prepare('SELECT MAX(at) AS at FROM attempts WHERE puzzle_id = ?').get(puzzleId)?.at;
       this.db.prepare('INSERT INTO attempts (puzzle_id, at, correct, ms, move_uci, mode) VALUES (?,?,?,?,?,?)')
         .run(puzzleId, now, correct ? 1 : 0, ms ?? null, moveUci ?? null, mode);
+      if (latest != null && latest > now) return; // stale replay
       this.db.prepare(`UPDATE puzzles SET due_at = ?, interval_days = ?, ease = ?, reps = ?, lapses = ?, last_result = ?
         WHERE id = ?`).run(schedule.dueAt, schedule.intervalDays, schedule.ease, schedule.reps, schedule.lapses,
         correct ? 'pass' : 'fail', puzzleId);
     });
+  }
+
+  /** The judgement already given for a client's answer id, or null if this answer is new. */
+  answeredAttempt(username, id) {
+    const r = id ? this.db.prepare('SELECT result FROM attempt_ids WHERE username = ? AND id = ?').get(username, id) : null;
+    return r ? JSON.parse(r.result) : null;
+  }
+  /** Remember an answer id with its judgement (kept 30 days, so a late replay of it counts once). */
+  rememberAttempt(username, id, result, now = Date.now()) {
+    if (!id) return;
+    this.db.prepare('DELETE FROM attempt_ids WHERE at < ?').run(now - 30 * 86_400_000);
+    this.db.prepare('INSERT OR IGNORE INTO attempt_ids (username, id, at, result) VALUES (?, ?, ?, ?)').run(username, id, now, JSON.stringify(result));
   }
 
   /** Everyone who uses this GM (no secrets: `pin` only says whether one is set). */
@@ -420,8 +442,10 @@ export class Store {
 
   recordPublicAttempt(username, id, { correct, ms, schedule, mode = null, forPuzzle = null, now = Date.now() }) {
     this.tx(() => {
+      const latest = this.db.prepare('SELECT MAX(at) AS at FROM public_attempts WHERE username = ? AND puzzle_id = ?').get(username, id)?.at;
       this.db.prepare('INSERT INTO public_attempts (username, puzzle_id, at, correct, ms, mode, for_puzzle) VALUES (?,?,?,?,?,?,?)')
         .run(username, id, now, correct ? 1 : 0, ms ?? null, mode, forPuzzle);
+      if (latest != null && latest > now) return; // stale replay: keep the newer schedule
       this.db.prepare(`INSERT INTO public_progress (username, puzzle_id, due_at, interval_days, ease, reps, lapses, last_result)
         VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(username, puzzle_id) DO UPDATE SET due_at = excluded.due_at,
         interval_days = excluded.interval_days, ease = excluded.ease, reps = excluded.reps, lapses = excluded.lapses,

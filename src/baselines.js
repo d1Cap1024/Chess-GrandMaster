@@ -31,20 +31,50 @@ export function loadBaselines() {
 export function setBaselines(data) { cache = data ?? false; } // tests
 
 /**
+ * Band averages bent into a curve that only ever improves with rating (pool adjacent violators). A sample
+ * of a few hundred games per band is noisy: raw, 1400 players can "lose on time more" than 1200 players, and
+ * a single value could then match two ratings far apart. `better`: 'lower' or 'higher'.
+ */
+export function monotone(values, better = 'lower') {
+  const sign = better === 'lower' ? -1 : 1; // fit a non-decreasing sequence of sign × value
+  const blocks = [];
+  for (const v of values) {
+    blocks.push({ sum: sign * v, n: 1 });
+    while (blocks.length > 1 && blocks.at(-2).sum / blocks.at(-2).n > blocks.at(-1).sum / blocks.at(-1).n) {
+      const b = blocks.pop();
+      blocks.at(-1).sum += b.sum;
+      blocks.at(-1).n += b.n;
+    }
+  }
+  return blocks.flatMap((b) => Array(b.n).fill((sign * b.sum) / b.n));
+}
+
+/**
  * Where a value sits on the rating scale for one metric: the (interpolated) Lichess rating of players with
- * that value. `better`: 'lower' (hung pieces) or 'higher' (converting wins). Returns { rating, below, above }
- * or null without data. Values beyond the ends are clamped to the first/last band.
+ * that value, on the monotone fit of the band averages. `better`: 'lower' (hung pieces) or 'higher'
+ * (converting wins). Returns { rating } or null without data. Beyond the ends it is clamped:
+ * { rating, clamped: 'below', gap } with `gap` how far behind the lowest band you are (relative, 0.5 = 50% worse),
+ * or { rating, clamped: 'above' } from where the curve stops improving ("this good or better").
  */
 export function ratingFor(metric, value, better = 'lower', baselines = loadBaselines()) {
   if (value == null || !baselines) return null;
-  const pts = baselines.bands.map((b) => ({ rating: bandMid(b), v: b[metric] })).filter((p) => p.v != null);
-  if (pts.length < 2) return null;
+  const raw = baselines.bands.map((b) => ({ rating: bandMid(b), v: b[metric] })).filter((p) => p.v != null);
+  if (raw.length < 2) return null;
+  const fit = monotone(raw.map((p) => p.v), better);
+  const pts = raw.map((p, i) => ({ rating: p.rating, v: fit[i] }));
   const good = (a, b) => (better === 'lower' ? a <= b : a >= b); // is a at least as good as b?
-  if (!good(value, pts[0].v)) return { rating: pts[0].rating, clamped: 'below' };
-  if (good(value, pts.at(-1).v)) return { rating: pts.at(-1).rating, clamped: 'above' };
-  // first band that does better than you; interpolate between it and the one before
-  for (let i = 1; i < pts.length; i++) {
-    if (!good(value, pts[i].v)) {
+  const first = pts[0].v;
+  if (!good(value, first)) {
+    const gap = first === 0 ? Infinity : Math.abs(value - first) / Math.abs(first);
+    return { rating: pts[0].rating, clamped: 'below', gap };
+  }
+  const best = pts.at(-1).v;
+  if (good(value, best)) return { rating: pts.find((p) => p.v === best).rating, clamped: 'above' };
+  // the first band at least as good as you; interpolate between it and the one before (on a flat stretch of
+  // the curve, a value equal to it sits at its start)
+  for (let i = 0; i < pts.length; i++) {
+    if (good(pts[i].v, value)) {
+      if (i === 0) return { rating: pts[0].rating };
       const a = pts[i - 1], b = pts[i];
       const t = a.v === b.v ? 0 : (value - a.v) / (b.v - a.v);
       return { rating: Math.round(a.rating + Math.max(0, Math.min(1, t)) * (b.rating - a.rating)) };

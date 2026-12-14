@@ -1,0 +1,32 @@
+/* learn styles: owned by the learn area. Loaded after style.css. */
+
+/* the four Learn sections: a segmented control that fills the width on phones */
+.learn-tabs {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px; padding: 3px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius, 10px);
+}
+.learn-tabs button {
+  min-height: var(--tap, 44px); padding: 6px 4px; border: 0; border-radius: 8px; background: none;
+  font: inherit; font-size: .9rem; color: var(--text-2); cursor: pointer; white-space: nowrap;
+}
+.learn-tabs button[aria-selected="true"] { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgb(0 0 0 / .12); }
+@media (min-width: 641px) { .learn-tabs { max-width: 560px; } }
+
+/* Today tab: two numbers side by side */
+.learn-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.learn-stats > a { text-decoration: none; color: inherit; }
+.learn-big { font-size: 1.6rem; font-weight: 700; line-height: 1.1; }
+
+/* Openings tab: one "N due" summary, collapsible groups, compact rows */
+.learn-due { justify-content: space-between; align-items: center; flex-wrap: nowrap; }
+.learn-group > summary { display: flex; align-items: center; gap: 8px; list-style: none; }
+.learn-group > summary::-webkit-details-marker { display: none; }
+.learn-group > summary::after { content: '▾'; color: var(--text-2); transition: transform .15s; }
+.learn-group:not([open]) > summary::after { transform: rotate(-90deg); }
+.learn-group[open] > summary { margin-bottom: 4px; }
+.learn-row { padding: 10px 4px; min-height: var(--tap, 44px); }
+.learn-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); }
+
+/* lesson explanations read like a short page */
+.learn-explain > * + * { margin-top: 10px; }
+.learn-explain p { margin-bottom: 0; line-height: 1.5; }

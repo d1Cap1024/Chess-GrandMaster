@@ -50,3 +50,14 @@ test('repeat puzzles already in the database are removed on open', () => {
   assert.equal(store.dropRepeatPuzzles(), 2);
   assert.deepEqual(store.db.prepare('SELECT ply FROM puzzles').all().map((r) => r.ply), [1]);
 });
+
+test('a solve after a hint is not a clean solve', () => {
+  const now = 1_000_000_000_000;
+  const clean = schedule({ reps: 0, interval_days: 0, ease: 2.5 }, true, now);
+  const hinted = schedule({ reps: 0, interval_days: 0, ease: 2.5 }, true, now, { hinted: true });
+  assert.equal(clean.intervalDays, 2);
+  assert.equal(hinted.intervalDays, 1);
+  assert.ok(hinted.ease < 2.5 && hinted.lapses === 0);
+  // a long interval doesn't grow on a hinted solve
+  assert.equal(schedule({ reps: 4, interval_days: 20, ease: 2.5 }, true, now, { hinted: true }).intervalDays, 1);
+});

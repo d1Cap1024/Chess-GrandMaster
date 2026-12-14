@@ -50,6 +50,7 @@ export function sideMetrics({ moves: all, color, result, lostOnTime = false, bas
   return {
     moves: moves.length,
     hung: hungMoves(moves).length,
+    hungPieces: hungMoves(moves).map((x) => x.piece), // 'queen', 'rook'… for the weekly story
     blunders: moves.filter((m) => m.classification === 'blunder').length,
     mistakes: moves.filter((m) => m.classification === 'mistake').length,
     openingErrors: errors.filter((m) => m.ply < 20).length, // mistakes and blunders in your first ten moves

@@ -27,6 +27,8 @@ export function openingFeedback(fen, uci, earlier = []) {
   const fullmove = Number(fen.split(' ')[5]);
   const free = freeCaptures(chess);
   const threatened = new Set(loosePieces(chess, me).map((p) => p.square));
+  const inCheck = chess.inCheck();
+  const rights = (fen.split(' ')[2] ?? '-').split('').filter((c) => (me === 'w' ? 'KQ' : 'kq').includes(c)).length > 0;
   let m;
   try { m = chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] ?? 'q' }); } catch { return null; }
   const good = [];
@@ -42,7 +44,10 @@ export function openingFeedback(fen, uci, earlier = []) {
   }
 
   if (castled) good.push('Castled: your king is safe and a rook joins the game.');
-  else if (m.piece === 'k') bad.push('King moves lose the right to castle. Keep the king at home until you castle.');
+  else if (m.piece === 'k') {
+    // only a real loss: you could still castle, and the king wasn't capturing or getting out of check
+    if (rights && !m.captured && !inCheck && !earlier.some((e) => e.castled)) bad.push('King moves lose the right to castle. Keep the king at home until you castle.');
+  }
   else if ((m.piece === 'n' || m.piece === 'b') && m.from[1] === HOME[me]) {
     good.push(`Developed your ${PIECE[m.piece]}.`);
     if (m.piece === 'n' && 'ah'.includes(m.to[0])) bad.push('A knight on the edge controls few squares; towards the centre (c3/f3, or c6/f6 for Black) is usually better.');
@@ -56,7 +61,7 @@ export function openingFeedback(fen, uci, earlier = []) {
     else if (m.to[0] === 'f') bad.push('Moving the f-pawn early weakens your king.');
     else if (fullmove <= 8) bad.push('A side pawn move doesn\'t develop anything. Centre pawns and pieces first.');
   }
-  if (movedBefore && !m.captured && !castled && !threatened.has(m.from) && m.piece !== 'p' && fullmove <= 10) {
+  if (movedBefore && !m.captured && !castled && !inCheck && !threatened.has(m.from) && m.piece !== 'p' && fullmove <= 10) {
     bad.push('Same piece twice: in the opening, bring out a new piece instead.');
   }
   if (threatened.has(m.from) && !m.captured && good.length === 0) good.push(`Moved your ${PIECE[m.piece]} out of danger.`);

@@ -1,12 +1,14 @@
 // Coach mode: every student who shares their progress, their weakest skills, and homework GM checks off.
 import { api, playerLabel } from '../api.js';
-import { h, mount } from '../dom.js';
+import { h, mount, plural } from '../dom.js';
 import { OPENINGS, POSITIONS } from '../curriculum.js';
 import { skillsSection } from './insights.js';
 
-const ago = (ms) => {
+/** "today", "yesterday", "3 days ago", by the calendar: 9 pm yesterday is yesterday, even at 8 am. */
+export const ago = (ms, now = Date.now()) => {
   if (!ms) return 'never';
-  const days = Math.floor((Date.now() - ms) / 86_400_000);
+  const midnight = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+  const days = Math.round((midnight(now) - midnight(ms)) / 86_400_000); // rounded: a DST day is 23 or 25 hours
   return days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`;
 };
 const one = (x) => (x == null ? '—' : x.toFixed(1));
@@ -37,25 +39,35 @@ export async function render(main, { rest }) {
     h('h1', 'Your students'),
     data.students.length
       ? h('div.card.stack',
-          h('div.table-scroll', h('table',
-            h('thead', h('tr', h('th', 'Student'), h('th', 'Last trained'), h('th', 'Streak'), h('th', 'Hung / game'), h('th.hide-sm', 'Weakest'), h('th', 'Homework'))),
-            h('tbody', data.students.map((s) => h('tr', { style: 'cursor:pointer', onclick: () => { location.hash = `#/coach/${encodeURIComponent(s.username)}`; } },
-              h('td', h('a', { href: `#/coach/${encodeURIComponent(s.username)}` }, playerLabel(s.username))),
-              h('td', ago(s.lastTrained)),
-              h('td', s.streak ? `🔥 ${s.streak}` : '—'),
-              h('td', `${one(s.hung.thisWeek?.perGame)}${s.hung.lastWeek?.perGame != null ? ` (was ${one(s.hung.lastWeek.perGame)})` : ''}`),
-              h('td.hide-sm', s.weakest.map((w) => w.name).join(', ') || '—'),
-              h('td', s.homework.open ? `${s.homework.open} open` : s.homework.done ? `✓ ${s.homework.done} done` : '—')))))),
-          h('p.small.muted', 'Hung / game: pieces left to be taken per game in the last 7 days. Tap a student for their skills and to set homework.'))
+          h('div.lesson-list', data.students.map((s) => h('a.lesson.student-row', { href: `#/coach/${encodeURIComponent(s.username)}` },
+            h('div',
+              h('strong', playerLabel(s.username)), s.streak ? h('span.small', ` 🔥 ${s.streak}`) : null,
+              h('div.small.muted', [`trained ${ago(s.lastTrained)}`,
+                s.hung.thisWeek?.games ? `${one(s.hung.thisWeek.perGame)} left hanging a game${s.hung.lastWeek?.perGame != null ? ` (was ${one(s.hung.lastWeek.perGame)})` : ''}` : null].filter(Boolean).join(' · ')),
+              s.weakest.length ? h('div.small.muted', `Weakest: ${s.weakest.map((w) => w.name.toLowerCase()).join(', ')}`) : null),
+            h('span.badge', s.homework.open ? `${s.homework.open} open` : s.homework.done ? `✓ ${s.homework.done} done` : 'no homework')))),
+          h('p.small.muted', { style: 'margin:0' }, 'Left hanging: pieces left hanging per game in the last 7 days. Tap a student for their skills and to set homework.'))
       : h('div.card.empty.stack', h('p', 'No students yet.'), h('p.muted.small', 'Add each player as a profile on this GM (in Setup). They can turn off sharing with coaches in their own Setup.'))));
 }
 
 async function student(main, name) {
   const s = await api(`/coach/students/${encodeURIComponent(name)}`);
   const hwList = h('div.lesson-list');
+  const hwMsg = h('p.small');
+  const say = (text, cls = 'small error') => { hwMsg.textContent = text; hwMsg.className = cls; };
+  /** Run a homework action from `btn`: disabled while it runs; a failure says why and gives the button back. */
+  const act = async (btn, fn) => {
+    btn.disabled = true;
+    say('', 'small');
+    try { await fn(); return true; } catch (err) { say(`Couldn't save that: ${err.message}`); btn.disabled = false; return false; }
+  };
   const drawHomework = () => mount(hwList, s.homework.length ? s.homework.map((hw) => h('div.lesson',
     h('div', h('strong', hw.label), h('div.small.muted', `${hw.done ? '✓ done' : `${hw.progress} of ${hw.goal}`}${hw.note ? ` · ${hw.note}` : ''}`)),
-    h('button.btn', { type: 'button', onclick: async () => { await api(`/coach/homework/${hw.id}/delete`, {}); s.homework = s.homework.filter((x) => x.id !== hw.id); drawHomework(); } }, 'Remove')))
+    h('button.btn', { type: 'button', onclick: (e) => act(e.currentTarget, async () => {
+      await api(`/coach/homework/${hw.id}/delete`, {});
+      s.homework = s.homework.filter((x) => x.id !== hw.id);
+      drawHomework();
+    }) }, 'Remove')))
     : h('p.muted.small', 'No homework yet.'));
   drawHomework();
 
@@ -65,9 +77,9 @@ async function student(main, name) {
     drawHomework();
   };
 
-  // one tap per weak skill
+  // one tap per weak skill (each stays disabled once set)
   const quick = s.skills.skills.filter((k) => k.level != null && FOR_SKILL[k.id]).slice(0, 3).map((k) => h('button.btn', {
-    type: 'button', onclick: (e) => { e.target.disabled = true; assign({ ...FOR_SKILL[k.id], note: `For ${k.name.toLowerCase()}` }); },
+    type: 'button', onclick: (e) => act(e.currentTarget, () => assign({ ...FOR_SKILL[k.id], note: `For ${k.name.toLowerCase()}` })),
   }, `Assign for ${k.name.toLowerCase()}`));
 
   // or anything, in detail
@@ -93,8 +105,8 @@ async function student(main, name) {
       h('div.stack',
         h('div.card.stack',
           h('h2', 'This week'),
-          h('p', { style: 'margin:0' }, `Pieces left hanging: ${one(s.hung.thisWeek?.perGame)} per game (${s.hung.thisWeek?.games ?? 0} games)${s.hung.lastWeek?.games ? `, last week ${one(s.hung.lastWeek.perGame)}` : ''}.`),
-          h('p', { style: 'margin:0' }, `Streak: ${s.today.streak.current} day${s.today.streak.current === 1 ? '' : 's'} · today: ${s.today.done.puzzles} puzzles, ${s.today.done.safe} safety answers.`)),
+          h('p', { style: 'margin:0' }, `Pieces left hanging: ${one(s.hung.thisWeek?.perGame)} per game (${plural(s.hung.thisWeek?.games ?? 0, 'game')})${s.hung.lastWeek?.games ? `, last week ${one(s.hung.lastWeek.perGame)}` : ''}.`),
+          h('p', { style: 'margin:0' }, `Streak: ${plural(s.today.streak.current, 'day')} · today: ${plural(s.today.done.puzzles, 'puzzle')}, ${plural(s.today.done.safe, 'safety answer')}.`)),
         h('div.card.stack',
           h('h2', 'Homework'),
           quick.length ? h('div.row', quick) : null,
@@ -102,7 +114,11 @@ async function student(main, name) {
             h('div.stack', { style: 'margin-top:8px' },
               h('div.row.form-row', h('label.field', 'What', kind), ref, h('label.field', 'How many', goal)),
               note,
-              h('button.btn.primary', { type: 'button', style: 'align-self:flex-start', onclick: () => assign({ kind: kind.value, ref: ref.hidden ? null : ref.value || null, goal: Number(goal.value), note: note.value.trim() || null }) }, 'Assign'))),
+              h('button.btn.primary', { type: 'button', style: 'align-self:flex-start', onclick: async (e) => {
+                const btn = e.currentTarget;
+                if (await act(btn, () => assign({ kind: kind.value, ref: ref.hidden ? null : ref.value || null, goal: Number(goal.value), note: note.value.trim() || null }))) btn.disabled = false;
+              } }, 'Assign'))),
+          hwMsg,
           hwList)),
       skillsSection(s.skills, { title: 'Skills', train: false }))));
 }

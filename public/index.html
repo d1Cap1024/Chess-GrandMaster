@@ -10,6 +10,17 @@
   <meta name="apple-mobile-web-app-title" content="GM">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <title>GM</title>
+  <script>
+    // The look (theme, board, pieces, coordinates) goes on before the first paint, so a dark-mode page never
+    // flashes white. Same rules as lookAttrs() in js/prefs.js, which takes over once the app has loaded.
+    try {
+      var p = JSON.parse(localStorage.getItem('gm.prefs')) || {}, d = document.documentElement;
+      d.setAttribute('data-theme', /^(light|dark)$/.test(p.theme) ? p.theme : 'auto');
+      d.setAttribute('data-board', /^(green|blue|grey|purple)$/.test(p.board) ? p.board : 'brown');
+      d.setAttribute('data-pieces', /^(contrast|soft)$/.test(p.pieces) ? p.pieces : 'cburnett');
+      d.setAttribute('data-coords', p.coords === false ? 'off' : 'on');
+    } catch (e) { /* storage blocked: the defaults */ }
+  </script>
   <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png">
   <link rel="icon" type="image/png" sizes="512x512" href="/assets/icon.png">
   <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
@@ -18,6 +29,11 @@
   <link rel="stylesheet" href="/vendor/chessground-assets/chessground.brown.css">
   <link rel="stylesheet" href="/vendor/chessground-assets/chessground.cburnett.css">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/css/theme.css">
+  <link rel="stylesheet" href="/css/train.css">
+  <link rel="stylesheet" href="/css/play.css">
+  <link rel="stylesheet" href="/css/learn.css">
+  <link rel="stylesheet" href="/css/pages.css">
   <script type="importmap">
     {
       "imports": {

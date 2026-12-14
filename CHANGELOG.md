@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.0
+
+Clues that fit the position, a calmer layout on phones, and a lot of new ways to train. Every change went through
+five rounds of review.
+
+- **Clues**: a clue now follows the whole solution, not just its first move: checkmate in N, forks, free pieces,
+  promotions, a piece in danger, Lichess themes in plain words. Hint and wrong tries share one ladder: the idea,
+  then the piece, then the square. A hinted solve comes back sooner.
+- **Coaching that's right more often**: a plain trade is called a trade, not a lost piece; "what are they
+  threatening?" no longer marks real threats wrong; stalemate and other draws say why; the ≈200 opponent really
+  makes beginner mistakes; skill levels use a smooth scale, say "not enough data yet" instead of guessing, and
+  improving/slipping arrows need a real change.
+- **Less clutter**: Train puts the board at the top with modes in a Practice sheet and actions in a bar above the
+  tabs; Play starts from one summary line and a Start button; Learn has tabs (Today, Openings, Endgames,
+  Principles); Insights leads with your biggest leak; Today fits about one screen; Games are grouped by day with
+  filters.
+- **New**: an endgame course (16 positions against Stockfish); Streak mode; review a Play game yourself first;
+  "you've been here before" warnings in Play; undo in casual games; send a puzzle to a friend on this GM and
+  puzzle races; a weekly "what changed".
+- **Look and feel**: dark mode, board colours and piece styles, clearer coordinates, sounds and vibration (Setup →
+  Appearance & sound), swipe or arrow keys through lines, keyboard shortcuts (press ?), a promotion picker.
+- **Offline**: Train keeps a few puzzles on the device; answers given offline sync later, once, as the right
+  player, with their real time (within 48 hours of a hand-out).
+- Plurals, one name for hanging pieces, the header job message hides itself, bullet games are explained, and many
+  smaller fixes.
+
 ## 0.4.1
 
 Phone fixes. Every screen was tested on a phone-sized browser; what moved, jumped or stopped responding:

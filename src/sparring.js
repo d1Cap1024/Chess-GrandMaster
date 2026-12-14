@@ -53,3 +53,16 @@ export function bookMoves(store, username, fen, band = 0) {
   }));
   return { own, band: bandMoves };
 }
+
+/** A position without move counters or en passant square (as public/js/playlog.js positionKey). */
+export const positionKey = (fen) => fen.split(' ').slice(0, 3).join(' ');
+
+/**
+ * Positions from your games where you blundered (your puzzles), so the coach can warn you when one comes
+ * up again in Play: [{ fenKey, played_san, puzzle_id }], newest first.
+ */
+export function knownPositions(store, username) {
+  return store.all(`SELECT p.id, p.fen, p.played_san FROM puzzles p JOIN games g ON g.id = p.game_id
+    WHERE g.username = ? AND p.played_san IS NOT NULL ORDER BY p.id DESC`, username)
+    .map((r) => ({ fenKey: positionKey(r.fen), played_san: r.played_san, puzzle_id: r.id }));
+}

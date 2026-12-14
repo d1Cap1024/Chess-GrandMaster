@@ -62,6 +62,22 @@ test('repertoire report finds where you leave a learned line, not where the oppo
   assert.deepEqual([italian.top.ply, italian.top.played, italian.top.expected, italian.top.count], [6, 'Nc3', 'c3', 2]);
 });
 
+test('leaving a line only counts in games played after you first studied it', () => {
+  const store = openDb(':memory:');
+  store.addProfile('me');
+  store.saveLesson('me', 'w-italian', { result: 'learned', schedule: { dueAt: 0, intervalDays: 0, ease: 2.5, reps: 0, lapses: 0 } });
+  store.logActivity('me', 'lesson', 5_000_000 * 1000, 'w-italian'); // studied at t = 5,000,000 s
+  store.insertGames([
+    game('old1', '1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. Nc3 Nf6', { endTime: 4_000_000 }), // before: didn't know the line yet
+    game('old2', '1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. Nc3 d6', { endTime: 4_500_000 }),
+    game('new1', '1. e4 e5 2. Nf3 Nc6 3. Bc4 Bc5 4. Nc3 Nf6', { endTime: 6_000_000 }),
+  ]);
+  const italian = repertoireReport(store, 'me').find((l) => l.id === 'w-italian');
+  assert.equal(italian.reached, 3);
+  assert.equal(italian.deviated, 1);
+  assert.equal(italian.top.count, 1); // too few for "you leave the Italian line early" (needs two)
+});
+
 test('weekly summary compares this week with last week', () => {
   const store = openDb(':memory:');
   store.addProfile('me');
@@ -86,4 +102,23 @@ test('Lichess puzzles are served near your rating, preferring the themes you nee
   assert.equal(store.nextPublic('me', { rating: 800, themes: ['hangingPiece'] }).id, 'p2');
   store.recordPublicAttempt('me', 'p2', { correct: true, schedule: { dueAt: Date.now() + 1e9, intervalDays: 2, ease: 2.5, reps: 1, lapses: 0 } });
   assert.equal(store.nextPublic('me', { rating: 800, themes: ['hangingPiece'] }).id, 'p1'); // falls back to any theme nearby
+});
+
+test('the games list: day headings, filters and time controls', async () => {
+  const { dayLabel, groupByDay, filterGames, timeClasses } = await import('../public/js/gamelist.js');
+  const now = new Date(2026, 11, 13, 9, 0).getTime();
+  const at = (d, hour = 20) => Math.floor(new Date(2026, 11, d, hour).getTime() / 1000);
+  assert.equal(dayLabel(at(13, 1), now), 'Today');
+  assert.equal(dayLabel(at(12, 23), now), 'Yesterday'); // ten hours ago, but yesterday
+  assert.equal(dayLabel(at(9), now), new Date(2026, 11, 9).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }));
+  assert.match(dayLabel(Math.floor(new Date(2025, 5, 1).getTime() / 1000), now), /2025/);
+  const games = [
+    { id: 1, end_time: at(13, 2), result: 'win', time_class: 'rapid' },
+    { id: 2, end_time: at(13, 1), result: 'loss', time_class: 'blitz' },
+    { id: 3, end_time: at(9), result: 'loss', time_class: 'rapid' },
+  ];
+  assert.deepEqual(groupByDay(games, now).map((d) => [d.label, d.games.map((g) => g.id)]), [['Today', [1, 2]], [dayLabel(at(9), now), [3]]]);
+  assert.deepEqual(filterGames(games, { result: 'loss' }).map((g) => g.id), [2, 3]);
+  assert.deepEqual(filterGames(games, { result: 'loss', tc: 'rapid' }).map((g) => g.id), [3]);
+  assert.deepEqual(timeClasses(games), ['rapid', 'blitz']);
 });

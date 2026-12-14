@@ -80,8 +80,8 @@ nav svg { display: none; width: 22px; height: 22px; fill: none; stroke: currentC
 main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 60px; }
 
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; }
-.stack > * + * { margin-top: 16px; }
-.grid { display: grid; gap: 16px; }
+.stack > * + * { margin-top: var(--space-4, 16px); } /* spacing tokens: css/theme.css */
+.grid { display: grid; gap: var(--space-4, 16px); }
 .grid.cols-2 { grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); }
 .grid.cols-4 { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
 .grid.cols-3 { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
@@ -95,7 +95,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 24px 20px 60px; }
 .btn:hover { filter: brightness(1.05); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .btn:disabled { opacity: .5; cursor: default; }
-.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.row { display: flex; gap: var(--space-2, 8px) var(--space-3, 12px); align-items: center; flex-wrap: wrap; }
 input, select {
   font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border);
   border-radius: 8px; padding: 8px 10px;
@@ -104,12 +104,12 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: .85rem
 .error { color: var(--blunder); }
 
 /* layout with a board */
-.board-layout { display: grid; grid-template-columns: minmax(280px, 560px) minmax(280px, 1fr); gap: 24px; align-items: start; }
+.board-layout { display: grid; grid-template-columns: minmax(280px, 560px) minmax(280px, 1fr); gap: var(--space-5, 24px); align-items: start; }
 @media (max-width: 860px) { .board-layout { grid-template-columns: minmax(0, 1fr); } }
 .board-layout > *, .side > *, .grid > * { min-width: 0; }
 .board-wrap { width: 100%; aspect-ratio: 1; overflow: clip; } /* chessground's file labels box extends 24px past the board */
 .board-wrap .cg-wrap { width: 100%; height: 100%; }
-.side { display: flex; flex-direction: column; gap: 16px; }
+.side { display: flex; flex-direction: column; gap: var(--space-4, 16px); }
 
 /* stat tiles */
 .tile .label { font-size: .8rem; color: var(--text-2); text-transform: uppercase; letter-spacing: .04em; }
@@ -235,7 +235,7 @@ details.card summary { cursor: pointer; }
   }
   h1 { font-size: 1.3rem; }
   .card { padding: 14px; }
-  .stack > * + * { margin-top: 12px; }
+  .stack > * + * { margin-top: var(--space-3, 12px); }
   .only-sm { display: block; }
   .hide-sm { display: none !important; }
 

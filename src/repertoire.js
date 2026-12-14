@@ -12,10 +12,15 @@ const matchLength = (sans, line) => {
 /**
  * For every Learn line: how many of the player's games reached it, how many followed it to the end, and
  * where the player (not the opponent) left it. Each game counts toward the line it follows longest.
+ * Leaving a line you've learned only counts in games played after you first studied it: before that you
+ * couldn't know it. (Without a record of when, as for lessons from before GM kept one, every game counts.)
  */
 export function repertoireReport(store, username, { limit = 300 } = {}) {
   const progress = store.lessonProgress(username);
-  const games = store.all(`SELECT id, pgn, user_color FROM games WHERE username = ? ORDER BY end_time DESC LIMIT ?`, username, limit);
+  const games = store.all(`SELECT id, pgn, user_color, end_time FROM games WHERE username = ? ORDER BY end_time DESC LIMIT ?`, username, limit);
+  // when each line was first studied (ms)
+  const studied = Object.fromEntries(store.all(`SELECT ref, MIN(at) AS at FROM activity
+      WHERE username = ? AND kind = 'lesson' AND ref IS NOT NULL GROUP BY ref`, username).map((r) => [r.ref, r.at]));
   const stats = new Map(OPENINGS.map((l) => [l.id, { reached: 0, completed: 0, opponentLeft: 0, deviations: [] }]));
   for (const g of games) {
     const sans = pgnSans(g.pgn).slice(0, 40);
@@ -32,8 +37,10 @@ export function repertoireReport(store, username, { limit = 300 } = {}) {
     const { line, n } = best;
     if (n >= line.moves.length) s.completed++;
     else if (n >= sans.length) continue; // the game ended inside the line
-    else if ((n % 2 === 0) === (line.side === 'w')) s.deviations.push({ gameId: g.id, ply: n, played: sans[n], expected: line.moves[n] });
-    else s.opponentLeft++;
+    else if ((n % 2 === 0) === (line.side === 'w')) {
+      if (studied[line.id] != null && g.end_time * 1000 < studied[line.id]) continue; // played before you studied it
+      s.deviations.push({ gameId: g.id, ply: n, played: sans[n], expected: line.moves[n] });
+    } else s.opponentLeft++;
   }
   return OPENINGS.map((line) => {
     const s = stats.get(line.id);
@@ -47,6 +54,7 @@ export function repertoireReport(store, username, { limit = 300 } = {}) {
     return {
       id: line.id, title: line.title, side: line.side, level: line.level,
       learned: !!progress[line.id]?.last_result,
+      studiedAt: studied[line.id] ?? null, // ms: deviations only count from here
       reached: s.reached, completed: s.completed, opponentLeft: s.opponentLeft,
       deviated: s.deviations.length, top,
       lastDeviation: s.deviations[0] ?? null,

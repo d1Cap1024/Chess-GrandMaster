@@ -71,8 +71,10 @@ export function numbered(fen, sans) {
  * The facts for one position, as short sentences, plus every move they mention (for checking the answer).
  * analysis: { lines: [{ score, pv }] } for the position (White's view as cp via `cp`), threat: { uci } or null,
  * asked: [{ uci, san, cp, pv }] for the moves in the question (cp after the move, White's view), played: uci.
+ * threatChecked: false when the threat check failed or timed out: then nothing is said about threats (no
+ * threat found is not the same as no threat).
  */
-export function buildFacts(fen, { lines = [], threat = null, asked = [], played = null }) {
+export function buildFacts(fen, { lines = [], threat = null, threatChecked = true, asked = [], played = null }) {
   const chess = new Chess(fen);
   const me = chess.turn();
   const them = me === 'w' ? 'b' : 'w';
@@ -96,7 +98,7 @@ export function buildFacts(fen, { lines = [], threat = null, asked = [], played 
     const pass = passFen(fen);
     const d = pass && describeThreat(pass, threat.uci, threat.line);
     if (d) { note(sanLine(pass, [threat.uci])); facts.push(`The opponent's threat if ${side} ignored it: ${d.text}.`); }
-  } else if (!chess.inCheck()) facts.push('The opponent has no serious threat right now.');
+  } else if (!chess.inCheck() && threatChecked) facts.push('The opponent has no serious threat right now.');
   for (const [who, color] of [[side, me], [me === 'w' ? 'Black' : 'White', them]]) {
     const loose = loosePieces(chess, color).slice(0, 3);
     if (loose.length) facts.push(`${who}'s pieces that can be won: ${loose.map((p) => `${PIECE[p.type]} on ${p.square}`).join(', ')}.`);

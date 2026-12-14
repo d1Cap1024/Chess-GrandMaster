@@ -1,7 +1,10 @@
 // Setup: who's playing (with optional PINs), importing games, analysis, the public puzzle set, daily
 // reminders, the weekly comparison and your data.
 import { api, download, setPlayer, setToken, playerLabel } from '../api.js';
-import { h, mount } from '../dom.js';
+import { h, mount, plural } from '../dom.js';
+import { getPref, setPref, THEMES, BOARD_THEMES, PIECE_SETS } from '../prefs.js';
+import { createBoard, replay } from '../board.js';
+import { cue } from '../feedback.js';
 
 const DEPTHS = [
   { label: 'Quick', nodes: 60000, note: 'fast, catches clear blunders' },
@@ -49,7 +52,7 @@ function whoCard(state) {
       ? `This device is set to ${playerLabel(state.username)}. Each player has their own games, puzzles and progress, and each phone or computer remembers its player.`
       : 'Tap your name, or add yourself below. Each player has their own games, puzzles and progress.'),
     h('div.profiles', profiles.map((p) => h(`button.btn${p.username === state.username ? '.primary' : ''}`,
-      { type: 'button', onclick: () => choose(p) }, `${p.pin ? '🔒 ' : ''}${playerLabel(p.username)} · ${p.games} games`))),
+      { type: 'button', onclick: () => choose(p) }, `${p.pin ? '🔒 ' : ''}${playerLabel(p.username)} · ${plural(p.games, 'game')}`))),
     pinBox);
 }
 
@@ -228,8 +231,70 @@ function dataCard(state) {
       state.lan ? null : h('button.btn', { type: 'button', onclick: get('/backup') }, 'Full backup')),
     state.lan ? null : h('p.small.muted',
       'The full backup is the whole database: every player\'s games and progress. To restore it, stop GM and put it in place of data/gm.sqlite.',
-      state.backups ? ` GM also keeps a copy of each of the last ${state.backups.keep} days in ${state.backups.dir}.` : ''),
+      state.backups ? ` GM also keeps a copy of each of the last ${plural(state.backups.keep, 'day')} in ${state.backups.dir}.` : ''),
     msg);
+}
+
+// The preview plays a few moves of a real opening (the Fried Liver) so you hear a move, a capture and a check.
+const PREVIEW_FEN = 'r1bqkb1r/pppp1ppp/2n2n2/4p1N1/2B1P3/8/PPPP1PPP/RNBQK2R b KQkq - 5 4';
+const PREVIEW_LINE = ['d7d5', 'e4d5', 'f6d5', 'g5f7', 'e8f7', 'd1f3'];
+
+/** Theme, board, pieces, coordinates, sound and vibration: kept on this device, applied straight away. */
+function lookCard() {
+  const board = createBoard({ orientation: 'w' });
+  const positions = replay(PREVIEW_FEN, PREVIEW_LINE);
+  let timer = null;
+  const reset = () => { clearTimeout(timer); timer = null; board.show(PREVIEW_FEN); };
+  const playMoves = (i = 1) => {
+    if (!board.el.isConnected) return;
+    if (i === 1) reset();
+    const p = positions[i];
+    if (!p) { timer = null; return; }
+    timer = setTimeout(() => { board.show(p.fen, { lastMove: p.uci }); playMoves(i + 1); }, i === 1 ? 300 : 750);
+  };
+  setTimeout(() => { if (board.el.isConnected) reset(); }); // a board is built once it's on the page
+
+  // a row of buttons, one pressed: the current choice
+  const choice = (key, options, extra) => {
+    const seg = h('div.seg', { role: 'group' }, options.map(([value, label, ...rest]) => h('button.btn', {
+      type: 'button', 'aria-pressed': String(getPref(key) === value),
+      onclick: () => {
+        setPref(key, value);
+        for (const b of seg.children) b.setAttribute('aria-pressed', String(b === btnFor(value)));
+      },
+      'data-value': value,
+    }, extra?.(rest), label)));
+    const btnFor = (v) => [...seg.children].find((b) => b.dataset.value === v);
+    return seg;
+  };
+  const toggle = (key, label, note) => {
+    const box = h('input', { type: 'checkbox', checked: getPref(key) !== false });
+    box.addEventListener('change', () => {
+      box.defaultChecked = box.checked; // saved: not an unsaved edit (Setup waits for those before redrawing)
+      setPref(key, box.checked);
+      if (key === 'sound' && box.checked) cue('right');
+      if (key === 'haptics' && box.checked) cue('wrong');
+    });
+    return h('label.row', { style: 'gap:8px' }, box, h('span', label, note ? h('span.small.muted', ` ${note}`) : null));
+  };
+  const group = (label, ...children) => h('div.look-group', h('span.label', label), ...children);
+
+  return h('div.card.stack',
+    h('h2', 'Appearance & sound'),
+    h('p.muted', 'These are saved on this device only, so each phone or computer can have its own.'),
+    h('div.look',
+      h('div.stack',
+        group('Theme', choice('theme', THEMES)),
+        group('Board', choice('board', BOARD_THEMES, ([light, dark]) =>
+          h('span.swatch', { style: `background:linear-gradient(135deg, ${light} 50%, ${dark} 50%)` }))),
+        group('Pieces', choice('pieces', PIECE_SETS)),
+        group('On the board', toggle('coords', 'Show coordinates (a–h, 1–8)')),
+        group('Sound and touch',
+          toggle('sound', 'Sounds for moves and answers'),
+          toggle('haptics', 'Vibrate', navigator.vibrate ? '' : '(this browser can\'t vibrate: iPhones never can)'))),
+      h('div.look-preview.stack', { style: 'gap:8px' },
+        board.el,
+        h('button.btn', { type: 'button', style: 'width:100%;justify-content:center', onclick: () => playMoves() }, '▶ Play a few moves'))));
 }
 
 export async function render(main, { state }) {
@@ -267,6 +332,26 @@ export async function render(main, { state }) {
     return { box, el: h('label.row', { style: 'gap:4px' }, box, c) };
   });
   const analyseStatus = h('p.small');
+  // waiting games by time control: only the ticked ones will be analysed, so count those
+  const waitingBy = g.waiting ?? {};
+  const waitingLine = h('p.muted');
+  const analyseBtn = h('button.btn.primary', { type: 'submit' }, 'Analyse games');
+  const cap = (x) => x[0].toUpperCase() + x.slice(1);
+  const drawWaiting = () => {
+    const ticked = classes.filter((c) => c.box.checked).map((c) => c.box.value);
+    const chosen = Object.entries(waitingBy).filter(([tc]) => ticked.includes(tc)).reduce((a, [, n]) => a + n, 0);
+    const other = Object.entries(waitingBy).filter(([tc, n]) => n && !ticked.includes(tc));
+    const otherN = other.reduce((a, [, n]) => a + n, 0);
+    const names = other.map(([tc]) => tc);
+    const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names.at(-1)}` : names[0];
+    const intro = `${plural(g.total ?? 0, 'game')} imported, ${g.analyzed ?? 0} analysed. `;
+    waitingLine.textContent = intro + (!unanalysed ? 'None waiting.'
+      : !chosen && otherN ? `${otherN === 1 ? 'The 1 waiting game is' : `All ${otherN} waiting games are`} ${list}: tick ${names.map(cap).join(' and ')} to analyse ${otherN === 1 ? 'it' : 'them'}.`
+      : `${chosen} waiting in the ticked time controls${otherN ? ` (and ${otherN} ${list} not ticked)` : ''}.`);
+    analyseBtn.disabled = !state.username || chosen === 0;
+  };
+  for (const c of classes) c.box.addEventListener('change', drawWaiting);
+  drawWaiting();
 
   const analyseForm = h('form.stack', {
     onsubmit: async (e) => {
@@ -285,14 +370,14 @@ export async function render(main, { state }) {
   h('div.row.form-row', h('label.field', 'Games', limit), h('label.field', 'Depth', depth)),
   h('div.row', h('span.small.muted', 'Time controls:'), classes.map((c) => c.el)),
   h('div.row',
-    h('button.btn.primary', { type: 'submit', disabled: !state.username || unanalysed === 0 }, 'Analyse games'),
+    analyseBtn,
     state.job?.status === 'running' ? h('button.btn', { type: 'button', onclick: () => api('/job/cancel', {}) }, 'Stop job') : null),
   analyseStatus);
 
   const pub = state.publicPuzzles ?? { total: 0 };
   const pubStatus = h('p.small');
   const syncLine = state.syncHours
-    ? `New games are fetched and analysed automatically every ${state.syncHours} hours${me?.last_sync_at ? ` (last time ${ago(me.last_sync_at)})` : ''}.`
+    ? `New games are fetched and analysed automatically every ${state.syncHours === 1 ? 'hour' : `${state.syncHours} hours`}${me?.last_sync_at ? ` (last time ${ago(me.last_sync_at)})` : ''}.`
     : 'Automatic syncing is off (GM_SYNC_HOURS=0).';
 
   mount(main, h('div.stack',
@@ -306,7 +391,8 @@ export async function render(main, { state }) {
       state.username ? h('p.small.muted', syncLine) : null),
     h('div.card.stack',
       h('h2', '2. Analyse more with Stockfish'),
-      h('p.muted', `${g.total ?? 0} games imported, ${g.analyzed ?? 0} analysed, ${unanalysed} waiting. Stockfish runs locally on ${state.workers} core(s); a blitz game takes about 10–30 seconds per core.`),
+      waitingLine,
+      h('p.muted', `Stockfish runs locally on ${plural(state.workers, 'core')}; a blitz game takes about 10–30 seconds per core.`),
       h('p.muted', 'Every mistake or blunder becomes a puzzle from that exact position, and the insights page finds the patterns.'),
       analyseForm),
     h('div.card.stack',
@@ -324,6 +410,7 @@ export async function render(main, { state }) {
           } catch (err) { pubStatus.textContent = err.message; pubStatus.className = 'small error'; }
         } }, pub.total ? 'Update puzzle set' : 'Download puzzle set')),
       pubStatus),
+    lookCard(),
     pinCard(state),
     reminderCard(state),
     shareCard(state),
@@ -339,7 +426,7 @@ export async function render(main, { state }) {
     const what = { import: 'Importing', sync: 'Syncing' }[job.kind];
     if (what) status.textContent = `${what}: ${job.message}`;
     else {
-      analyseStatus.textContent = `Analysing: ${job.done} of ${job.total} game(s) done.`;
+      analyseStatus.textContent = `Analysing: ${job.done} of ${plural(job.total, 'game')} done.`;
       if (status.textContent.startsWith('Importing')) status.textContent = 'Imported. Now analysing them (see below).';
     }
   };

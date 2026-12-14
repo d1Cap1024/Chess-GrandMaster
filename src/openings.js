@@ -25,7 +25,7 @@ function sansFor(game) {
 
 /**
  * Children of the position reached by `line` (array of SAN) in games where the player had `color`.
- * Each child: { san, games, wins, draws, losses, score, errors, errorGames: [{id, ply, played, best}] }.
+ * Each child: { san, games, wins, draws, losses, score, errors (= blunders + mistakes), blunders, mistakes, errorGames: [{id, ply, played, best}] }.
  */
 export function openingNode(store, username, color, line) {
   const games = store.all(`SELECT id, pgn, result, end_time FROM games WHERE username = ? AND user_color = ?`,
@@ -61,6 +61,8 @@ export function openingNode(store, username, color, line) {
       san: c.san, games: c.games, wins: c.wins, draws: c.draws, losses: c.losses,
       score: (c.wins + c.draws / 2) / c.games,
       errors: errs.length,
+      blunders: errs.filter((e) => e.classification === 'blunder').length,
+      mistakes: errs.filter((e) => e.classification === 'mistake').length,
       betterMoves: [...new Set(errs.map((e) => e.best_san).filter(Boolean))],
       worstClassification: errs.some((e) => e.classification === 'blunder') ? 'blunder'
         : errs.length ? 'mistake' : null,

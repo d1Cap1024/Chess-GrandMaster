@@ -5,7 +5,7 @@ import { Chess } from 'chess.js';
 import { openDb } from '../src/db.js';
 import { ratingFor, targetFor, setBaselines, setRatingOpenings, BANDS } from '../src/baselines.js';
 import { skillReport, habitBand } from '../src/skills.js';
-import { safetySet } from '../src/safety.js';
+import { safetySet, takerOf } from '../src/safety.js';
 import { ownBook, bookMoves } from '../src/sparring.js';
 import { prepReport } from '../src/prep.js';
 import { withProgress, students, coachOverview, studentHomework } from '../src/coach.js';
@@ -71,7 +71,8 @@ test('the skill report puts the weakest skill first and plans around it', () => 
   const safety = r.skills.find((s) => s.id === 'safety');
   assert.deepEqual([safety.value, safety.enough, safety.display], [1, true, '1.0']);
   assert.equal(safety.level, 1300); // 1.0 hung pieces a game: like Lichess 1200–1400
-  assert.equal(r.skills.find((s) => s.id === 'clock').clamped, 'above'); // six losses, none on time
+  const clock = r.skills.find((s) => s.id === 'clock'); // six losses, none on time: too few to judge
+  assert.deepEqual([clock.enough, clock.level, clock.need], [false, null, { have: 6, of: 8, what: 'losses' }]);
   assert.equal(r.skills.find((s) => s.id === 'converting').level, null); // never had a won position to judge by
   assert.ok(r.focus.length === 2 && r.skills[0].id === r.focus[0]);
   assert.equal(habitBand(r), Math.max(0, BANDS.findIndex((b) => r.overall >= b.from && r.overall < b.to)));
@@ -87,6 +88,9 @@ test('"Is it safe?" mixes hung pieces (with who takes them) and safe moves', () 
   assert.ok(unsafe.length >= 1 && items.some((x) => x.safe));
   assert.deepEqual([unsafe[0].san, unsafe[0].taker.san, unsafe[0].taker.piece], ['Ng5', 'Qxg5', 'knight']);
   assert.ok(items.every((x) => x.safe || x.taker));
+  // the board is shown from your side, also for your opponent's moves
+  assert.ok(items.some((x) => x.color === 'b') && items.every((x) => x.side === 'w'));  // the same seed gives the same set (no hidden randomness in the database query)
+  for (let i = 0; i < 5; i++) assert.deepEqual(safetySet(store, 'a', { n: 6, rand: () => 0.3 }), items);
 });
 
 test('the sparring partner plays your opponents\' moves, especially the ones that caught you out', () => {
@@ -229,4 +233,11 @@ test('below the lowest band, the first target is that band', async () => {
   ] };
   assert.equal(targetFor('hungPerGame', 0, B, { value: 2 }).band, 'under 800');
   assert.equal(targetFor('hungPerGame', 700, B, { value: 1 }).band, '800–1000');
+});
+
+test('"Is it safe?" says why a piece is lost', () => {
+  // the knight is defended by the b-pawn, but a pawn takes it: knight for pawn
+  const t = takerOf('4k3/8/8/8/3p4/8/1P6/1N2K3 w - - 0 1', 'b1c3');
+  assert.deepEqual(t, { uci: 'd4c3', san: 'dxc3', piece: 'knight', square: 'c3', by: 'pawn', moved: true, defended: true, cheaper: true });
+  assert.equal(takerOf('8/3n3p/7P/8/7k/3p2p1/3PNB2/3K4 w - - 0 46', 'f2g3'), null);
 });

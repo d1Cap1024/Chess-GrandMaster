@@ -1,24 +1,30 @@
 // Coach mode: a coach (a parent, a teacher, a club) sees how each student who allows it is doing, and sets
 // homework that GM marks done from what the student actually does.
 import { OPENINGS, POSITIONS } from '../public/js/curriculum.js';
+import { findPractice } from '../public/js/endgames.js';
 import { skillReport } from './skills.js';
 import { hungReport } from './habits.js';
 import { streak } from './today.js';
+import { plural } from '../public/js/text.js';
 
-const lessonTitle = (id) => [...OPENINGS, ...POSITIONS].find((l) => l.id === id)?.title ?? id;
+const lessonTitle = (id) => [...OPENINGS, ...POSITIONS].find((l) => l.id === id)?.title ?? endgameTitle(id) ?? id;
+function endgameTitle(id) {
+  const found = findPractice(id);
+  return found ? found.lesson.title : null;
+}
 
 /** Homework kinds: what to show the student, where it leads, and how much of it they've done. */
 export const HOMEWORK = {
   safe: {
-    label: (hw) => `${hw.goal} "Is it safe?" positions`, href: () => '#/safe',
+    label: (hw) => `${plural(hw.goal, '"Is it safe?" position')}`, href: () => '#/safe',
     done: (store, hw) => store.get(`SELECT COUNT(*) AS n FROM drill_attempts WHERE username = ? AND kind = 'safe' AND at >= ?`, hw.student, hw.created_at).n,
   },
   convert: {
-    label: (hw) => `Win ${hw.goal} of your won position${hw.goal > 1 ? 's' : ''}`, href: () => '#/play?convert=1',
+    label: (hw) => `Win ${hw.goal === 1 ? 'one' : hw.goal} of your won positions`, href: () => '#/play?convert=1',
     done: (store, hw) => store.get(`SELECT COUNT(*) AS n FROM conversions WHERE username = ? AND result = 'win' AND at >= ?`, hw.student, hw.created_at).n,
   },
   puzzles: {
-    label: (hw) => `${hw.goal} puzzles${hw.ref ? ` (${hw.ref.replace(/-/g, ' ')})` : ''} from your games`,
+    label: (hw) => `${plural(hw.goal, 'puzzle')}${hw.ref ? ` (${hw.ref.replace(/-/g, ' ')})` : ''} from your games`,
     href: (hw) => (hw.ref ? `#/train?tag=${encodeURIComponent(hw.ref)}` : '#/train'),
     done: (store, hw) => store.get(`SELECT COUNT(*) AS n FROM attempts a JOIN puzzles p ON p.id = a.puzzle_id JOIN games g ON g.id = p.game_id
         WHERE g.username = ? AND a.at >= ? ${hw.ref ? 'AND EXISTS (SELECT 1 FROM json_each(p.tags) t WHERE t.value = ?)' : ''}`,
@@ -33,7 +39,7 @@ export const HOMEWORK = {
     done: (store, hw) => store.get(`SELECT COUNT(*) AS n FROM activity WHERE username = ? AND kind = 'principles' AND at >= ?`, hw.student, hw.created_at).n,
   },
   play: {
-    label: (hw) => `Play ${hw.goal} game${hw.goal > 1 ? 's' : ''} with your clock in Play`, href: () => '#/play?clock=usual',
+    label: (hw) => `Play ${plural(hw.goal, 'game')} with your clock in Play`, href: () => '#/play?clock=usual',
     done: (store, hw) => store.get(`SELECT COUNT(*) AS n FROM activity WHERE username = ? AND kind = 'play' AND at >= ?`, hw.student, hw.created_at).n,
   },
   review: {

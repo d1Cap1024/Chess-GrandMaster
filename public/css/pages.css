@@ -1,0 +1,73 @@
+/* pages styles: owned by the pages area. Loaded after style.css. */
+
+/* ---- folded sections (Insights, Today): the title row is the tap target ---- */
+details.fold { padding-block: 0; }
+details.fold > summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 12px 0; min-height: var(--tap); }
+.fold-head { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary::after { content: '▸'; flex: none; color: var(--text-2); transition: transform .15s; }
+details.fold[open] > summary::after { transform: rotate(90deg); }
+.fold-title { font-size: 1.1rem; font-weight: 700; }
+.fold-body { padding-bottom: 16px; }
+.fold-body h3 { margin: 8px 0 0; font-size: 1rem; }
+
+/* ---- Insights: the one fix, what changed, compact skills ---- */
+.leak { border-color: var(--accent); box-shadow: inset 4px 0 0 var(--accent); }
+.story { color: inherit; text-decoration: none; }
+a.story { display: block; }
+a.story > * + * { margin-top: 6px; }
+a.story:hover { border-color: var(--accent); }
+.story-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.story-list .arrow { font-size: .8em; }
+.story-list .better .arrow { color: var(--good); }
+.story-list .worse .arrow { color: var(--blunder); }
+a.skill-link { color: inherit; text-decoration: none; }
+a.skill-link:hover strong { text-decoration: underline; }
+details.small > summary { cursor: pointer; min-height: 32px; display: list-item; }
+
+/* ---- Today: one line per item, the reason behind "?" ---- */
+.today-list { gap: 6px; }
+.today-item { flex-wrap: wrap; padding: 0; gap: 0; }
+.today-item:hover { background: var(--surface); }
+.today-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 10px 12px; color: inherit; text-decoration: none; min-height: var(--tap); }
+.today-main:hover .today-title { text-decoration: underline; }
+.today-title { flex: 1; min-width: 0; font-weight: 600; line-height: 1.25; }
+.today-item .check { width: 22px; height: 22px; }
+.why-btn { flex: none; width: var(--tap); align-self: stretch; border: 0; border-left: 1px solid var(--border); background: none; color: var(--text-2); font: inherit; font-weight: 700; cursor: pointer; border-radius: 0 var(--radius) var(--radius) 0; }
+.why-btn[aria-expanded="true"] { color: var(--accent); }
+.today-why { flex-basis: 100%; margin: 0; padding: 0 12px 10px 44px; }
+.today-hello { margin: 0; }
+.stats-card { gap: 10px; }
+.stats-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.stats-row > * + * { border-left: 1px solid var(--border); padding-left: 12px; }
+.stat-link { color: inherit; text-decoration: none; display: block; }
+.stat-link:hover .small.muted { text-decoration: underline; }
+.stats-card .streak-num { font-size: 1.8rem; }
+details.more > summary { cursor: pointer; min-height: 32px; display: list-item; }
+.inbox { border-color: var(--accent); }
+@media (max-width: 640px) {
+  .today-grid { gap: 12px; }
+  .stats-card .stack > * + *, .stats-card > * + * { margin-top: 8px; }
+}
+
+/* ---- Games: by day, one row a game ---- */
+.game-day { padding-block: 6px; }
+.day-head { font-size: .95rem; margin: 8px 0 2px; }
+.game-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--border); color: inherit; text-decoration: none; min-height: var(--tap); }
+.day-head + .game-row { border-top: 0; }
+.game-row:hover .game-opp { text-decoration: underline; }
+.game-row > .badge { flex: none; min-width: 48px; text-align: center; }
+.game-main { flex: 1; min-width: 0; }
+.game-opp { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.game-opp .opp-side { font-size: .8em; }
+.game-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.game-acc { flex: none; text-align: right; font-variant-numeric: tabular-nums; min-width: 44px; }
+
+/* ---- Friends: shared puzzles and races ---- */
+.friend-solver .board-wrap { max-width: 520px; }
+.race-ticks { display: flex; gap: 4px; flex-wrap: wrap; }
+.race-tick { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: .8rem; font-weight: 700; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); }
+.race-tick.ok { background: var(--good); border-color: var(--good); color: #fff; }
+.race-tick.miss { background: var(--blunder); border-color: var(--blunder); color: #fff; }
+.race-tick.now { border: 2px solid var(--accent); color: var(--text); }
+.share-form select { flex: 1; min-width: 0; }

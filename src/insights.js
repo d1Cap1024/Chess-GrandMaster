@@ -1,10 +1,12 @@
 // Aggregate what the analysed games say about the player, and turn it into training advice.
 import { repertoireReport, moveLabel } from './repertoire.js';
 import { firstTraining } from './today.js';
+import { plural } from '../public/js/text.js';
+import { clockRecord } from './skills.js';
 
 const TAG_ADVICE = {
   'allowed-capture': {
-    title: 'You leave pieces en prise',
+    title: 'You leave pieces hanging',
     advice: 'Before every move, list each capture and check your opponent would have after it. A two-second blunder check removes most of these.',
   },
   'allowed-mate': {
@@ -33,11 +35,12 @@ const TAG_ADVICE = {
   },
   'bad-capture': {
     title: 'Your captures backfire',
-    advice: 'Before capturing, check what recaptures and in-between moves (zwischenzug) your opponent has.',
+    advice: 'Before capturing, check how they can take back, and whether they can first play a check or threat of their own instead of taking back at once.',
   },
 };
 
 const BAD = "('mistake','blunder')";
+const RECENT_GAMES = 20; // the skills' window (src/skills.js)
 
 export function computeInsights(store, username) {
   const games = store.get(`SELECT COUNT(*) AS total, SUM(analyzed_at IS NOT NULL) AS analyzed,
@@ -67,6 +70,10 @@ export function computeInsights(store, username) {
   const tags = store.all(`SELECT t.value AS tag, COUNT(*) AS n
     FROM puzzles p JOIN games g ON g.id = p.game_id, json_each(p.tags) t
     WHERE g.username = ? GROUP BY t.value ORDER BY n DESC`, username);
+  // advice uses the same window as the skills (your last 20 analysed games), so both describe how you play now
+  const recentTags = store.all(`SELECT t.value AS tag, COUNT(*) AS n
+    FROM puzzles p JOIN (SELECT id FROM games WHERE username = ? AND analyzed_at IS NOT NULL ORDER BY end_time DESC LIMIT ?) g
+      ON g.id = p.game_id, json_each(p.tags) t GROUP BY t.value ORDER BY n DESC`, username, RECENT_GAMES);
 
   const openings = store.all(`SELECT g.opening_family AS family, g.user_color AS color, COUNT(*) AS games,
       SUM(g.result='win') AS wins, SUM(g.result='draw') AS draws, SUM(g.result='loss') AS losses,
@@ -111,7 +118,7 @@ export function computeInsights(store, username) {
     worstMoves,
     endings,
     timeUse,
-    recommendations: recommend({ games, byPhase, byClock, tags, openings, endings, timeUse, repertoire }),
+    recommendations: recommend({ games, byPhase, byClock, tags: recentTags, tagGames: Math.min(RECENT_GAMES, games.analyzed ?? 0), openings, endings, timeUse, repertoire, clock: clockRecord(store, username) }),
   };
 }
 
@@ -140,7 +147,11 @@ export function weekly(store, username, now = Math.floor(Date.now() / 1000)) {
 
 const rate = (r) => (r && r.moves ? (100 * r.errors) / r.moves : 0);
 
-export function recommend({ games, byPhase, byClock, tags, openings, endings = [], timeUse = [], repertoire = [] }) {
+/**
+ * `tags`: mistake tags from your last `tagGames` analysed games (all of them when not given). `clock`: losses
+ * on time over the shared window (skills.js clockRecord); without it, all losses in `endings`.
+ */
+export function recommend({ games, byPhase, byClock, tags, tagGames = null, openings, endings = [], timeUse = [], repertoire = [], clock: lost = null }) {
   const recs = [];
 
   // Leaving a line you've learned is cheap to fix: drill it again.
@@ -150,7 +161,7 @@ export function recommend({ games, byPhase, byClock, tags, openings, endings = [
     recs.push({
       kind: 'repertoire', key: l.id,
       title: `You leave the ${l.title} line early`,
-      detail: `In ${l.top.count} games you played ${moveLabel(l.top.ply)} ${l.top.played} where your line has ${moveLabel(l.top.ply)} ${l.top.expected}.`,
+      detail: `In ${l.top.count} games${l.studiedAt ? ' since you learned it' : ''}, you played ${moveLabel(l.top.ply)} ${l.top.played} where your line has ${moveLabel(l.top.ply)} ${l.top.expected}.`,
       advice: 'Drill the line again so the right move comes without thinking; it saves time on the clock too.',
       link: { href: `#/learn/line/${l.id}`, label: 'Drill this line' },
       weight: 12 + l.top.count,
@@ -158,14 +169,14 @@ export function recommend({ games, byPhase, byClock, tags, openings, endings = [
   }
 
   // Losing on time needs no engine analysis to spot, so check it first.
-  const losses = endings.reduce((a, e) => a + e.n, 0);
-  const onTime = endings.find((e) => e.key === 'timeout')?.n ?? 0;
+  const losses = lost ? lost.losses : endings.reduce((a, e) => a + e.n, 0);
+  const onTime = lost ? lost.timeouts : endings.find((e) => e.key === 'timeout')?.n ?? 0;
   if (losses >= 3 && onTime / losses >= 0.25) {
     const opening = timeUse.find((t) => t.key === 'opening');
     recs.push({
       kind: 'timeouts', key: 'timeout',
       title: `${Math.round((100 * onTime) / losses)}% of your losses are on time`,
-      detail: `${onTime} of ${losses} losses ended with your clock running out${opening ? `; you spend about ${Math.round(opening.seconds)}s per opening move` : ''}.`,
+      detail: `${onTime} of ${losses} losses${lost ? ` in ${lost.window}` : ''} ended with your clock running out${opening ? `; you spend about ${Math.round(opening.seconds)}s per opening move` : ''}.`,
       advice: 'Play your opening from memory (drill your lines in Learn), move quickly unless something just changed (a capture, check or threat), and practise with a clock in Play. If the clock keeps deciding games, play a time control with increment for a while.',
       link: { href: '#/play?clock=usual', label: 'Practise with your clock' },
       weight: 100 * (onTime / losses),
@@ -212,7 +223,7 @@ export function recommend({ games, byPhase, byClock, tags, openings, endings = [
     if (!info || t.n < 3) continue;
     recs.push({
       kind: 'tag', key: t.tag, title: info.title,
-      detail: `${t.n} of your mistake puzzles (${Math.round((100 * t.n) / Math.max(1, totalTagged))}% of tags) are like this.`,
+      detail: `${plural(t.n, 'mistake')}${tagGames ? ` in your last ${plural(tagGames, 'analysed game')}` : ''} ${t.n === 1 ? 'was' : 'were'} like this (${Math.round((100 * t.n) / Math.max(1, totalTagged))}% of your tagged mistakes).`,
       advice: info.advice, train: { tag: t.tag }, weight: t.n,
       link: t.tag === 'threw-away-win' ? { href: '#/play?convert=1', label: 'Win your won positions' } : undefined,
     });
@@ -233,4 +244,34 @@ export function recommend({ games, byPhase, byClock, tags, openings, endings = [
   }
 
   return recs.sort((a, b) => b.weight - a.weight);
+}
+
+// the advice that says the same thing as a skill, so the page doesn't tell you twice
+const SAME_AS_SKILL = { clock: ['timeouts', 'clock'], captures: ['missed-capture'], safety: ['allowed-capture'], mates: ['missed-mate'], converting: ['threw-away-win'] };
+
+/**
+ * The one fix to start with: your weakest skill (skills.js orders them), else the strongest advice. One
+ * action, and the rest of the advice without anything that repeats it. Returns { leak, others }.
+ */
+export function biggestLeak(skills, recs = []) {
+  const s = skills?.skills.find((k) => k.id === skills.focus?.[0]);
+  if (s) {
+    const same = SAME_AS_SKILL[s.id] ?? [];
+    return {
+      leak: {
+        skill: s.id, title: s.name, value: s.display, unit: s.unit, window: s.window,
+        record: s.record ?? null, // the clock: "7 of 13 losses"
+        target: s.target ? { display: s.target.display, band: s.target.band } : null,
+        trend: s.trend, advice: s.advice, action: { label: s.train[0].label, href: s.train[0].href },
+      },
+      others: recs.filter((r) => !same.includes(r.kind) && !same.includes(r.key)),
+    };
+  }
+  const r = recs[0];
+  if (!r) return { leak: null, others: [] };
+  const href = r.link?.href ?? (r.train ? `#/train?${new URLSearchParams(r.train)}` : '#/train');
+  return {
+    leak: { title: r.title, detail: r.detail, advice: r.advice, action: { label: r.link?.label ?? 'Train this', href } },
+    others: recs.slice(1),
+  };
 }

@@ -1,10 +1,11 @@
 // Step through one game with the engine's verdict on every move.
 import { api } from '../api.js';
-import { h, mount, pct, fmtDate, moveNumber, SYMBOL, CLOCK_LABEL } from '../dom.js';
-import { createBoard, arrow, Chess } from '../board.js';
+import { h, mount, pct, fmtDate, moveNumber, SYMBOL, CLOCK_LABEL, plural, registerShortcuts, isTyping } from '../dom.js';
+import { createBoard, arrow, Chess, onSwipe } from '../board.js';
 import { evalGraph } from '../charts.js';
 import { winPercent } from '../eval.js';
 import { askPanel } from '../ask.js';
+import { sharePuzzleButton } from '../share.js';
 
 export async function render(main, { rest, params }) {
   const id = decodeURIComponent(rest[0] ?? '');
@@ -45,14 +46,16 @@ export async function render(main, { rest, params }) {
   const graph = win ? evalGraph(win, { onClick: (i) => go(i), current: idx }) : null;
 
   const opp = game.user_color === 'w' ? game.black : game.white;
-  const header = h('div.stack',
+  // compact on phones: the title, then result and accuracy on one line, then the details in small print
+  const header = h('div.review-head',
     h('h1', `vs ${opp}`),
-    h('div.row.small.muted',
+    h('div.row.small',
       h(`span.badge.${game.result}`, `${game.result} · ${game.result_detail}`),
-      h('span', `${fmtDate(game.end_time)} · ${game.time_class} ${game.time_control} · ${game.opening}`),
-      game.url ? h('a', { href: game.url, target: '_blank', rel: 'noopener' }, game.url.includes('lichess') ? 'Lichess ↗' : 'Chess.com ↗') : null),
-    analysed ? h('div.row.small',
-      h('span', `Your accuracy ${pct(game.user_accuracy, 1)}`), h('span.muted', `· opponent ${pct(game.opp_accuracy, 1)}`)) : null);
+      analysed ? h('span', { style: 'white-space:nowrap' }, `Accuracy ${pct(game.user_accuracy, 1)} `,
+        h('span.muted', `(opponent ${pct(game.opp_accuracy, 1)})`)) : null),
+    h('p.small.muted',
+      `${fmtDate(game.end_time)} · ${game.time_class} ${game.time_control} · ${game.opening}`,
+      game.url ? [' · ', h('a', { href: game.url, target: '_blank', rel: 'noopener' }, game.url.includes('lichess') ? 'Lichess ↗' : 'Chess.com ↗')] : null));
 
   const analyseBtn = analysed ? null : h('div.card.stack',
     h('p.muted', 'This game has not been analysed yet.'),
@@ -72,7 +75,8 @@ export async function render(main, { rest, params }) {
           h('button.btn', { onclick: () => go(idx - 1), 'aria-label': 'Back' }, '◀'),
           h('button.btn', { onclick: () => go(idx + 1), 'aria-label': 'Forward' }, '▶'),
           h('button.btn', { onclick: () => go(n), 'aria-label': 'End' }, '⏭'),
-          h('span.small.muted.hide-sm', '← → keys'))),
+          h('span.small.muted.hide-sm', h('kbd.kbd', '←'), ' ', h('kbd.kbd', '→'), ' keys · ', h('kbd.kbd', '?'), ' all shortcuts'),
+          h('span.small.muted.only-sm.swipe-hint', 'Tip: swipe across the board to step through the moves.'))),
       h('div.side', analyseBtn, guessing ? null : resultCard(), info,
         ask = analysed && !guessing ? askPanel(() => {
           const next = history[idx];
@@ -91,7 +95,7 @@ export async function render(main, { rest, params }) {
     const { score, found, near, missed, extra } = selfReview;
     const link = (ply, text) => h('button.btn', { type: 'button', onclick: () => go(ply + 1) }, text ?? `${moveNumber(ply)} ${history[ply]?.san ?? ''}`);
     return h('div.card.stack',
-      h('h3', { style: 'margin:0' }, score.total ? `You found ${score.found} of ${score.total} mistakes yourself` : 'The engine found no mistakes or blunders in this game'),
+      h('h3', { style: 'margin:0' }, score.total ? `You found ${score.found} of ${plural(score.total, 'mistake')} yourself` : 'The engine found no mistakes or blunders in this game'),
       found.length || near.length ? h('div.stack', { style: 'gap:4px' },
         h('p.small.ok', { style: 'margin:0' }, '✓ Found'),
         h('div.row', found.map((p) => link(p)), near.map((p) => link(p, `${moveNumber(p)} ${history[p]?.san} (one move off)`)))) : null,
@@ -165,13 +169,16 @@ export async function render(main, { rest, params }) {
         h('p.small.muted', `Winning chances for the mover: ${pct(prev.win_before)} → ${pct(prev.win_after)}` +
           (prev.clock != null ? ` · ${Math.round(prev.clock)}s left${prev.clock_bucket ? ` (${CLOCK_LABEL[prev.clock_bucket].toLowerCase()})` : ''}` : '')),
         bad && prev.best_san ? h('p', 'Better was ', h('strong', prev.best_san), '.') : null,
-        here?.best_san ? h('p.small.muted', `Blue arrow: engine's best move now (${here.best_san}).`) : null);
+        here?.best_san ? h('p.small.muted', `Blue arrow: engine's best move now (${here.best_san}).`) : null,
+        // your move with a better one available: a friend can look for it (ply = the move you played)
+        prev.is_user && bad && prev.best_uci && prev.best_uci !== prev.uci && prev.fen_before
+          ? sharePuzzleButton({ kind: 'game', gameId: game.id, ply: idx - 1 }) : null);
     }
   }
   go(idx);
 
   const onKey = (e) => {
-    if (e.target.closest?.('input,select,textarea')) return;
+    if (isTyping(e)) return;
     if (e.key === 'ArrowLeft') go(idx - 1);
     else if (e.key === 'ArrowRight') go(idx + 1);
     else if (e.key === 'Home') go(0);
@@ -182,5 +189,10 @@ export async function render(main, { rest, params }) {
   const onDone = () => { if (!analysed) window.dispatchEvent(new HashChangeEvent('hashchange')); };
   window.addEventListener('keydown', onKey);
   window.addEventListener('gm:job-done', onDone);
-  return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('gm:job-done', onDone); };
+  const unswipe = onSwipe(board.el, (d) => go(idx + d));
+  registerShortcuts('Game review', [
+    { key: '←', label: 'Back one move (or swipe left on the board)' }, { key: '→', label: 'Forward one move (or swipe right)' },
+    { key: 'Home', label: 'Start of the game' }, { key: 'End', label: 'End of the game' }]);
+  return () => {
+    unswipe(); window.removeEventListener('keydown', onKey); window.removeEventListener('gm:job-done', onDone); };
 }

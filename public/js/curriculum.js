@@ -1,6 +1,7 @@
 // Curriculum for every level: opening repertoires to drill, and key positions to practise.
 // Each lesson has a `level`: 'beginner' (under ~1000), 'club' (~1000–1800) or 'advanced' (1800+).
 // Pure data, shared by the browser and the tests (which check every move is legal).
+import { ENDGAME_IDS } from './endgames.js';
 
 export const PRINCIPLES = [
   ['Take the centre', 'Open with a centre pawn (e4 or d4) and fight for e4, d4, e5, d5.'],
@@ -426,4 +427,7 @@ export const POSITIONS = [
   },
 ];
 
-export const ALL_LESSON_IDS = [...OPENINGS.map((o) => o.id), ...POSITIONS.map((p) => p.id)];
+export { ENDGAMES } from './endgames.js';
+
+/** Every id the lessons API accepts: opening lines, key positions, and each endgame-course practice position. */
+export const ALL_LESSON_IDS = [...OPENINGS.map((o) => o.id), ...POSITIONS.map((p) => p.id), ...ENDGAME_IDS];

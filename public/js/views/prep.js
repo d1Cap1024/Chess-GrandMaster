@@ -13,14 +13,29 @@ export async function render(main, ctx) {
   const list = h('div.stack');
   const info = h('div.card.stack', h('p.muted', 'Preparing: checking the common replies with Stockfish (a few seconds the first time)…'));
   mount(main, h('div.stack',
-    h('div.row', h('a.btn', { href: '#/learn' }, '◀ Learn'), h('h1', { style: 'margin:0' }, 'Your opening prep')),
+    h('div.row', h('a.btn', { href: '#/learn?tab=principles' }, '◀ Learn'), h('h1', { style: 'margin:0' }, 'Your opening prep')),
     h('div.chips',
       h(`a.chip${color === 'w' ? '.on' : ''}`, { href: '#/learn/prep?color=w' }, 'As White'),
       h(`a.chip${color === 'b' ? '.on' : ''}`, { href: '#/learn/prep?color=b' }, 'As Black')),
     h('div.board-layout', board.el, h('div.side', info, list))));
   board.show(new Chess().fen(), { orientation: color });
 
-  const r = await api(`/prep?color=${color}`);
+  // The first visit runs Stockfish on each reply; on a slow computer that can take a minute. Say so, and
+  // give up with a way to try again rather than leaving "a few seconds" up forever.
+  const slow = setTimeout(() => mount(info, h('p.muted', 'Still checking the replies with Stockfish. This computer is taking a while; it\'s much quicker next time.')), 15_000);
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), 120_000); });
+  let r;
+  try {
+    r = await Promise.race([api(`/prep?color=${color}`), timeout]);
+  } catch (e) {
+    mount(info,
+      h('p.error', e.message === 'timeout' ? 'This is taking too long: Stockfish may be busy analysing your games. Try again in a minute.' : e.message),
+      h('button.btn', { type: 'button', style: 'align-self:flex-start', onclick: () => window.dispatchEvent(new HashChangeEvent('hashchange')) }, 'Try again'));
+    return;
+  } finally { clearTimeout(slow); clearTimeout(timer); }
+  if (!main.isConnected) return; // you moved on meanwhile
+  api('/activity', { kind: 'prep' }).catch(() => {}); // studying your prep counts as training
   if (!r.hasData) {
     mount(info, h('p', 'The opening statistics by rating aren\'t installed yet.'), h('p.small.muted', 'They are built by npm run baselines (from the Lichess open database).'));
     return;

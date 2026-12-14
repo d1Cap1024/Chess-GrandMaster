@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { threatQuestion, whyItWorks, passFen, describeThreat, loosePieces, NO_THREAT } from '../public/js/why.js';
+import { threatQuestion, whyItWorks, passFen, describeThreat, loosePieces, losesPiece, hangs, NO_THREAT } from '../public/js/why.js';
 import { openingFeedback, openingSummary, freeCaptures } from '../public/js/principles.js';
 import { Chess } from 'chess.js';
 import { openDb } from '../src/db.js';
@@ -131,4 +131,54 @@ test('a quiet threat is described by what it leads to, and vague moves are never
   const disc = passFen('4k2r/pp6/8/8/3N4/8/1B3PPP/6K1 b - - 0 1');
   assert.equal(describeThreat(disc, 'd4e2', ['d4e2', 'a7a6', 'b2h8']).text, 'Ne2, then a6 Bxh8: it wins your rook');
   assert.equal(describeThreat(pass, 'd2d3').kind, 'move'); // without a line, still the plain description
+});
+
+test('losesPiece plays out legal captures and exchanges', () => {
+  // check first: the king can't take the bishop (the knight defends it) and the pawn can't take the knight
+  // while in check, so Bxg3+ loses nothing (the old check called the knight on e2 lost)
+  const bxg3 = '8/3n3p/7P/8/7k/3p2p1/3PNB2/3K4 w - - 0 46';
+  assert.equal(losesPiece(bxg3, 'f2g3'), null);
+  assert.ok(hangs(bxg3, 'f2g3'));
+  // undefended (the d-pawn blocks the queen), and a pawn takes it
+  const nd4 = 'r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3';
+  assert.deepEqual(losesPiece(nd4, 'f3d4'), { square: 'd4', type: 'n', take: { uci: 'e5d4', san: 'exd4' }, gain: 3 });
+  // defended, but a pawn takes it: knight for pawn, two points
+  assert.deepEqual(losesPiece('4k3/8/8/8/3p4/8/1P6/1N2K3 w - - 0 1', 'b1c3'), { square: 'c3', type: 'n', take: { uci: 'd4c3', san: 'dxc3' }, gain: 2 });
+  // a trade is not a loss
+  assert.equal(losesPiece('r1bqkbnr/1ppp1ppp/p1n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 0 4', 'b5c6'), null);
+  // the only attacker is pinned
+  assert.equal(losesPiece('4k3/8/2n5/1B6/8/5N2/8/4K3 w - - 0 1', 'f3d4'), null);
+  // still loses an undefended piece
+  assert.deepEqual(losesPiece('rnbqkbnr/ppp2ppp/3p4/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 0 3', 'f3g5')?.take.san, 'Qxg5');
+});
+
+test('wrong answers in the threat question are never real threats, and a quiet answer has a quiet twin', () => {
+  // a3 would attack the knight on b4: worded as a threat, so never offered as a wrong answer
+  const fen = 'r3k3/8/8/8/1n6/8/P4PPP/4K2R b K - 0 1';
+  for (let i = 0; i < 30; i++) {
+    let x = i / 30;
+    const q = threatQuestion(fen, null, { rand: () => { x = (x * 9301 + 0.49297) % 1; return x; } });
+    for (const o of q.options) assert.doesNotMatch(o, /attacking your|also attacks/);
+  }
+  // Bb5 (a quiet move) is the answer: it is described concretely, and so is another quiet option
+  const q = threatQuestion('r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq - 1 2', 'f1b5', { rand: () => 0.5 });
+  assert.equal(q.answer, 'Bb5, eyeing your knight on c6');
+  assert.equal(q.options.filter((o) => /, (eyeing|bringing|pushing|castling)/.test(o)).length, 2);
+  assert.ok(q.options.every((o) => !/setting something up/.test(o)));
+});
+
+test('"it stops their checkmate threat" without the engine\'s threat', () => {
+  assert.deepEqual(whyItWorks(SCHOLAR, ['g7g6']), ['It stops their checkmate threat.']);
+  assert.deepEqual(whyItWorks(SCHOLAR, ['a7a6']), []); // doesn't stop Qxf7#
+});
+
+test('king moves only cost castling when they really do', () => {
+  const bad = (fen, uci) => openingFeedback(fen, uci).bad.filter((t) => /King moves/.test(t));
+  // could still castle: warned
+  assert.equal(bad('r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4', 'e1e2').length, 1);
+  // Kh1 after castling
+  assert.equal(bad('r1bq1rk1/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQ1RK1 w - - 1 6', 'g1h1').length, 0);
+  // out of check (no rights lost by choice), and a king capture
+  assert.equal(bad('rnb1kbnr/pppp1ppp/8/4p3/4P2q/5P2/PPPP2PP/RNBQKBNR w KQkq - 1 3', 'e1e2').length, 0);
+  assert.equal(bad('rnbqkbnr/pppp1ppp/8/8/8/8/PPPPqPPP/RNB1KBNR w KQkq - 0 4', 'e1e2').length, 0);
 });

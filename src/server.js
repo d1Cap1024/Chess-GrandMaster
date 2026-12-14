@@ -12,25 +12,31 @@ import { fetchLichessGames, lichessKey } from './lichess.js';
 import { analyseGame, DEFAULTS } from './analysis.js';
 import { Engine, EnginePool } from './engine.js';
 import { schedule } from './srs.js';
-import { computeInsights } from './insights.js';
+import { computeInsights, biggestLeak } from './insights.js';
 import { repertoireReport } from './repertoire.js';
 import { openingNode } from './openings.js';
 import { scoreToCp, moverWin } from './evaluate.js';
 import { ALL_LESSON_IDS, levelFor } from '../public/js/curriculum.js';
 import { downloadPuzzleSample, toTrainPuzzle, TAG_THEMES } from './publicPuzzles.js';
+import {
+  streakRating, nextStreakPuzzle, bestStreak, finishStreak, startStreakRun, attemptTime, offlineQueue, STREAK_LIVES,
+  noteOfflineIssued, offlineHandouts, attemptIdOf,
+} from './puzzles.js';
 import { todayReport, streak, dayKey, startOfDay } from './today.js';
 import { vapidKeys, sendPush, isPushEndpoint } from './push.js';
 import { copyDatabase, dailyBackup, gamesPgn, puzzlesPgn } from './backup.js';
 import { passFen, material } from '../public/js/why.js';
 import { hungReport, gradeSelfReview } from './habits.js';
-import { skillReport } from './skills.js';
+import { skillReport, mistakeStory } from './skills.js';
 import { safetySet } from './safety.js';
-import { bookMoves } from './sparring.js';
+import { bookMoves, knownPositions } from './sparring.js';
 import { prepReport } from './prep.js';
 import { habitBand } from './skills.js';
 import { llmConfig, llmStatus, movesIn, buildFacts, prompt, askModel, unverifiedMoves } from './ask.js';
 import { bandOf, BANDS, loadRatingOpenings } from './baselines.js';
 import { coachOverview, studentHomework, students, withProgress, HOMEWORK } from './coach.js';
+import { plural } from '../public/js/text.js';
+import { friends, sendShare, shareFor, sharesFor, answerShare, createRace, openRace, raceFor, startRace, answerRace, racesFor } from './social.js';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const PORT = Number(process.env.PORT ?? 5177);
@@ -43,19 +49,39 @@ const BACKUPS = Number(process.env.GM_BACKUPS ?? 7); // daily copies kept in dat
 let pool = null;
 let checker = null; // dedicated engine for interactive puzzle checks
 
-/** The one background job (import or analysis) and its progress. */
+/**
+ * The one background job (import or analysis) and its progress. `username`: the player it is for (null for
+ * everyone, like the puzzle download); `quiet`: an automatic sync that found nothing new, not worth a word.
+ */
 let job = { kind: null, status: 'idle', done: 0, total: 0, message: '', error: null };
 let cancelRequested = false;
 const DEFAULT_CLASSES = ['blitz', 'rapid', 'classical', 'daily']; // bullet is too fast to learn much from
 const SYNC_HOURS = Number(process.env.GM_SYNC_HOURS ?? 6); // 0 turns automatic syncing off
 
-function startJob(kind, total, run) {
+function startJob(kind, total, run, username = null) {
   if (job.status === 'running') throw httpError(409, `A ${job.kind} job is already running`);
   cancelRequested = false;
-  job = { kind, status: 'running', done: 0, total, message: '', error: null, startedAt: Date.now() };
+  job = { kind, status: 'running', done: 0, total, message: '', error: null, startedAt: Date.now(), username, quiet: false };
   run()
-    .then(() => { job.status = cancelRequested ? 'cancelled' : 'done'; })
-    .catch((e) => { job.status = 'error'; job.error = e.message; console.error(e); });
+    .then(() => { job.status = cancelRequested ? 'cancelled' : 'done'; job.finishedAt = Date.now(); })
+    .catch((e) => { job.status = 'error'; job.error = e.message; job.finishedAt = Date.now(); console.error(e); });
+}
+/** The job as pages see it: how long ago it finished (ms, by the server's clock) so they can put it away. */
+const jobState = () => ({ ...job, finishedAgo: job.finishedAt ? Date.now() - job.finishedAt : null });
+
+/** Unanalysed games by time control: { blitz: 3, bullet: 34 }. */
+const waitingByClass = (u) => Object.fromEntries(store.all(`SELECT time_class AS tc, COUNT(*) AS n FROM games
+  WHERE username = ? AND analyzed_at IS NULL GROUP BY time_class`, u).map((r) => [r.tc ?? 'unknown', r.n]));
+
+/** Why nothing matched the chosen time controls: "All 34 waiting games are bullet: tick Bullet to analyse them." */
+function skippedNote(u, timeClasses) {
+  const left = Object.entries(waitingByClass(u)).filter(([tc]) => !timeClasses.includes(tc));
+  const n = left.reduce((a, [, k]) => a + k, 0);
+  if (!n) return null;
+  const names = left.map(([tc]) => tc);
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names.at(-1)}` : names[0];
+  const tick = names.map((x) => x[0].toUpperCase() + x.slice(1)).join(' and ');
+  return { n, list, tick, text: `${n === 1 ? 'The 1 waiting game is' : `All ${n} waiting games are`} ${list}: tick ${tick} to analyse ${n === 1 ? 'it' : 'them'}.` };
 }
 
 // ---- players and PINs ----
@@ -137,10 +163,10 @@ route('GET', /^\/api\/state$/, async (_, __, ___, u, req) => {
     version: await frontendVersion(),
     username: u,
     profiles: store.profiles(),
-    job,
+    job: jobState(),
     workers: WORKERS,
     counts: u ? store.puzzleCounts(u) : null,
-    games: u ? store.get(`SELECT COUNT(*) AS total, SUM(analyzed_at IS NOT NULL) AS analyzed FROM games WHERE username = ?`, u) : null,
+    games: u ? { ...store.get(`SELECT COUNT(*) AS total, SUM(analyzed_at IS NOT NULL) AS analyzed FROM games WHERE username = ?`, u), waiting: waitingByClass(u) } : null,
     rating: u ? currentRating(u) : null,
     usualClock: u ? usualClock(u) : null,
     publicPuzzles: { total: store.publicCount() },
@@ -153,7 +179,7 @@ route('GET', /^\/api\/today$/, (_, __, ___, u) => todayReport(store, need(u), { 
 
 // Games against the coach happen in the browser; they still count toward the streak.
 route('POST', /^\/api\/activity$/, (_, body, __, user) => {
-  if (!['play', 'principles'].includes(body.kind)) throw httpError(400, 'Unknown activity');
+  if (!['play', 'principles', 'prep'].includes(body.kind)) throw httpError(400, 'Unknown activity');
   store.logActivity(need(user), body.kind);
   return { ok: true };
 });
@@ -168,14 +194,19 @@ async function importAndAnalyse(key, { months, analyse = true }) {
   const p = store.profile(key);
   const label = p.site === 'lichess' ? `${p.handle} (Lichess)` : p.handle;
   store.markSynced(key);
-  job.message = `Fetching ${months} month(s) of games for ${label}…`;
+  const auto = job.kind === 'sync';
+  job.message = `Fetching ${plural(months, 'month')} of games for ${label}…`;
   const games = p.site === 'lichess'
     ? await fetchLichessGames(p.handle, { months, onGame: (n) => { job.done = n; job.total = n; } })
     : await fetchRecentGames(p.handle, { months, onMonth: (done, total) => { job.done = done; job.total = total; } });
   const added = store.insertGames(games);
-  job.message = `Imported ${added} new game(s) for ${label} (${games.length} found).`;
+  job.message = `Imported ${plural(added, 'new game')} for ${label} (${games.length} found).`;
   // Go straight on to analysing them, so one tap gets you puzzles and insights.
   const rows = analyse ? store.unanalyzedGames(key, { limit: 50, timeClasses: DEFAULT_CLASSES }) : [];
+  const skipped = analyse && !rows.length ? skippedNote(key, DEFAULT_CLASSES) : null;
+  if (skipped && added) job.message += ` ${plural(skipped.n, `${skipped.list} game`)} not analysed: tick ${skipped.tick} in Setup to analyse ${skipped.n === 1 ? 'it' : 'them'}.`;
+  // an automatic sync that found nothing new isn't news
+  if (auto && !added && !rows.length) job.quiet = true;
   if (rows.length && !cancelRequested) {
     Object.assign(job, { kind: 'analysis', done: 0, total: rows.length });
     await analyseRows(rows, DEFAULTS.nodes);
@@ -191,7 +222,7 @@ route('POST', /^\/api\/import$/, async (_, body, __, user) => {
   if (existing?.pin_hash && user !== key) throw httpError(403, `${key} is protected with a PIN. Choose them in "Who's playing?" first.`);
   const months = Math.max(1, Math.min(120, Number(body.months ?? 3)));
   store.addProfile(key, { site, handle: name });
-  startJob('import', months, () => importAndAnalyse(key, { months, analyse: body.analyse !== false }));
+  startJob('import', months, () => importAndAnalyse(key, { months, analyse: body.analyse !== false }), key);
   return { ok: true, username: key };
 });
 
@@ -202,7 +233,7 @@ function syncDue() {
   const next = store.profiles().find((p) => (p.last_sync_at ?? 0) < cutoff);
   if (!next) return;
   // two months, so a sync just after the 1st still sees the end of last month
-  try { startJob('sync', 2, () => importAndAnalyse(next.username, { months: 2 })); } catch { /* a job started meanwhile */ }
+  try { startJob('sync', 2, () => importAndAnalyse(next.username, { months: 2 }), next.username); } catch { /* a job started meanwhile */ }
 }
 if (SYNC_HOURS) {
   setTimeout(syncDue, 60_000).unref();
@@ -239,28 +270,38 @@ route('POST', /^\/api\/analyze$/, async (_, body, __, user) => {
   const rows = body.gameId
     ? [store.get('SELECT * FROM games WHERE id = ? AND username = ?', String(body.gameId), u)].filter(Boolean)
     : store.unanalyzedGames(u, { limit, timeClasses });
-  if (!rows.length) throw httpError(400, 'No unanalysed games match. Import more games first.');
+  if (!rows.length) {
+    if (body.gameId) throw httpError(404, 'Game not found');
+    const why = timeClasses ? skippedNote(u, timeClasses) : null;
+    throw httpError(400, why ? why.text : 'Every imported game is analysed already. Import more games first.');
+  }
   const nodes = Number(body.nodes ?? DEFAULTS.nodes);
-  startJob('analysis', rows.length, () => analyseRows(rows, nodes));
+  startJob('analysis', rows.length, () => analyseRows(rows, nodes), u);
   return { ok: true };
 });
 
 /** Analyse games inside the running job, updating its progress. */
 async function analyseRows(rows, nodes) {
   pool ??= new EnginePool(WORKERS);
-  job.message = `Analysing ${rows.length} game(s) with ${WORKERS} engine(s)…`;
+  job.message = `Analysing ${plural(rows.length, 'game')} with ${plural(WORKERS, 'engine')}…`;
   await Promise.all(rows.map((row) => pool.withEngine(async (engine) => {
     if (cancelRequested) return;
     const result = await analyseGame(store.gameForAnalysis(row), engine, { nodes });
     store.saveAnalysis(row.id, result);
     job.done++;
   })));
-  job.message = `Analysed ${job.done} game(s).`;
+  job.message = `Analysed ${plural(job.done, 'game')}.`;
 }
 
 route('POST', /^\/api\/job\/cancel$/, () => { cancelRequested = true; return { ok: true }; });
 
-route('GET', /^\/api\/insights$/, (_, __, ___, u) => ({ ...computeInsights(store, need(u)), hung: hungReport(store, u) }));
+route('GET', /^\/api\/insights$/, (_, __, ___, u) => {
+  const d = computeInsights(store, need(u));
+  const skills = skillReport(store, u);
+  // lead with one fix; the rest of the advice without repeating it; one story of what changed lately
+  const { leak, others } = biggestLeak(skills, d.recommendations);
+  return { ...d, hung: hungReport(store, u), skills, leak, others, story: mistakeStory(store, u) };
+});
 
 route('GET', /^\/api\/games$/, (_, __, ___, u) => store.listGames(need(u)));
 
@@ -297,6 +338,9 @@ route('GET', /^\/api\/sparring\/book$/, (_, __, query, u) => {
   const elo = Number(query.get('elo')) || 1000;
   return bookMoves(store, need(u), fen, Math.max(0, bandOf(Math.max(400, Math.min(3000, elo)))));
 });
+
+// Play: positions where you blundered before (your puzzles), fetched once per game so the coach can warn you.
+route('GET', /^\/api\/play\/known-positions$/, (_, __, ___, u) => knownPositions(store, need(u)));
 
 // A few engines for quick on-demand checks (opening prep, Ask GM), separate from the analysis pool.
 let helpers = null;
@@ -391,6 +435,44 @@ route('POST', /^\/api\/coach\/homework\/(\d+)\/delete$/, (m, _, __, user) => {
 });
 route('GET', /^\/api\/homework$/, (_, __, ___, u) => studentHomework(store, need(u)));
 
+// ---- friends on this GM: shared puzzles and puzzle races ----
+/** A friendly nudge on the friend's phone, if they turned reminders on (best effort). */
+function notify(u, message) {
+  if (!store.pushSubs) return;
+  for (const sub of store.pushSubs().filter((x) => x.username === u)) {
+    sendPush(sub, { tag: 'gm-friends', ...message }, pushKeys()).catch(() => {});
+  }
+}
+route('GET', /^\/api\/share\/players$/, (_, __, ___, u) => friends(store, need(u)));
+route('GET', /^\/api\/share$/, (_, __, ___, u) => sharesFor(store, need(u)));
+route('POST', /^\/api\/share$/, (_, body, __, user) => {
+  const u = need(user);
+  const share = sendShare(store, u, body.to, body.source ?? {}, { note: body.note });
+  // an already-open duplicate was nudged about when it was first sent
+  if (share.created) notify(share.recipient, { title: `${u.replace(/@lichess$/, '')} sent you a puzzle`, body: 'Can you find the move?', url: `/#/friends/puzzle/${share.id}` });
+  return share;
+});
+route('GET', /^\/api\/share\/(\d+)$/, (m, _, __, u) => shareFor(store, m[1], need(u)));
+route('POST', /^\/api\/share\/(\d+)\/attempt$/, (m, body, __, u) => answerShare(store, m[1], need(u), String(body.uci ?? ''), body.ms));
+route('GET', /^\/api\/races$/, (_, __, ___, u) => racesFor(store, need(u)));
+route('POST', /^\/api\/races$/, (_, body, __, user) => {
+  const u = need(user);
+  const them = String(body.opponent ?? '').trim().toLowerCase();
+  // both players' level, like Train: a little above the rating (Lichess puzzle ratings run high at the bottom)
+  const ratings = [currentRating(u), currentRating(them)].filter((r) => r != null);
+  const rating = (ratings.length ? ratings.reduce((a, b) => a + b, 0) / ratings.length : 1000) + 300;
+  // one open race per pair: a second Challenge (or a double tap) returns the one they have, without a second nudge
+  const open = openRace(store, u, them);
+  if (open != null) return raceFor(store, open, u);
+  const id = createRace(store, u, them, { rating: Math.round(rating) });
+  notify(them, { title: `${u.replace(/@lichess$/, '')} challenged you to a puzzle race`, body: 'Ten puzzles, in your own time. Most solved wins.', url: `/#/friends/race/${id}` });
+  return raceFor(store, id, u);
+});
+route('GET', /^\/api\/races\/(\d+)$/, (m, _, __, u) => raceFor(store, m[1], need(u)));
+route('POST', /^\/api\/races\/(\d+)\/start$/, (m, _, __, u) => startRace(store, m[1], need(u)));
+// the time is measured on the server (from /start to here): body.ms is ignored
+route('POST', /^\/api\/races\/(\d+)\/answer$/, (m, body, __, u) => answerRace(store, m[1], need(u), Number(body.index), String(body.uci ?? '')));
+
 // Won positions from your own games, played out against Stockfish until you win them.
 route('GET', /^\/api\/convert\/next$/, (_, __, query, u) => {
   const skip = Number(query.get('skip')) || null;
@@ -441,10 +523,37 @@ route('GET', /^\/api\/puzzles\/next$/, (_, __, query, u) => {
   return { puzzle: row ? toTrainPuzzle(row) : null, counts, publicInstalled };
 });
 
+// Puzzle streak: Lichess puzzles that get harder with every one you solve, until you miss three.
+route('GET', /^\/api\/puzzles\/streak\/next$/, (_, __, query, u) => {
+  need(u);
+  const best = bestStreak(store, u);
+  if (!store.publicCount()) return { puzzle: null, publicInstalled: false, best, lives: STREAK_LIVES };
+  const solved = Math.max(0, Number(query.get('solved')) || 0);
+  if (!solved && !query.get('skip')) startStreakRun(store, u); // a new run: only answers from now count toward it
+  const target = streakRating(currentRating(u), solved);
+  const skip = (query.get('skip') ?? '').split(',').map((s) => s.replace(/^L-/, '')).filter(Boolean);
+  const row = nextStreakPuzzle(store, u, { target, skip });
+  return { puzzle: row ? toTrainPuzzle(row) : null, publicInstalled: true, best, target, lives: STREAK_LIVES };
+});
+route('POST', /^\/api\/puzzles\/streak\/end$/, (_, body, __, user) => {
+  return finishStreak(store, need(user), body.score); // capped by the streak puzzles really solved in this run
+});
+
+// Puzzles to keep on the device in case the network drops (everything Train needs to show them).
+route('GET', /^\/api\/puzzles\/offline$/, (_, __, ___, u) => {
+  need(u);
+  const { own, lichess } = offlineQueue(store, u, { rating: (currentRating(u) ?? 1000) + 300 });
+  noteOfflineIssued(store, u); // answers to these may come back later with their own time
+  return { puzzles: [...own, ...lichess.map((r) => toTrainPuzzle(r))], counts: store.puzzleCounts(u), at: Date.now() };
+});
+
 route('POST', /^\/api\/public\/([\w-]+)\/attempt$/, async (m, body, _, user) => {
   const u = need(user);
   const row = store.getPublic(u, m[1].replace(/^L-/, ''));
   if (!row) throw httpError(404, 'Puzzle not found');
+  const attemptId = body.retry ? null : attemptIdOf(body);
+  const seen = store.answeredAttempt(u, attemptId); // sent twice (a lost response, then a replay): counted once
+  if (seen) return { ...seen, already: true };
   const p = toTrainPuzzle(row);
   let verdict;
   if (body.giveUp) verdict = { correct: false, how: 'gave-up' };
@@ -454,10 +563,15 @@ route('POST', /^\/api\/public\/([\w-]+)\/attempt$/, async (m, body, _, user) => 
     verdict = await judgePublic(p, uci);
   }
   if (body.retry) return verdict;
-  const next = schedule(row, verdict.correct);
+  const dup = store.answeredAttempt(u, attemptId); // the same answer arrived while this one was judged
+  if (dup) return { ...dup, already: true };
+  const at = attemptTime(body.at, Date.now(), offlineHandouts(store, u)); // answered offline: sent later with when it happened
+  const next = schedule(row, verdict.correct, at, { hinted: !!body.hinted });
   const forPuzzle = Number.isInteger(body.forPuzzle) ? body.forPuzzle : null;
-  store.recordPublicAttempt(u, row.id, { correct: verdict.correct, ms: body.ms, schedule: next, mode: attemptMode(body), forPuzzle });
-  return { ...verdict, schedule: next };
+  store.recordPublicAttempt(u, row.id, { correct: verdict.correct, ms: body.ms, schedule: next, mode: attemptMode(body), forPuzzle, now: at });
+  const result = { ...verdict, schedule: next };
+  store.rememberAttempt(u, attemptId, result);
+  return result;
 });
 
 /** Lichess puzzles accept only their move (or any mate in one). Wrong moves still get the engine's view. */
@@ -551,8 +665,11 @@ route('POST', /^\/api\/ask$/, async (_, body, __, user) => {
     a.cp = r.cp;
     a.pv = r.lines[0]?.pv ?? [];
   }
-  const threat = (await threatFor(fen).catch(() => null))?.threat ?? null;
-  const { facts, sans } = buildFacts(fen, { lines, threat, asked: asked.slice(0, 3), played });
+  // a threat check that fails or takes too long says nothing about threats (not "no threat")
+  let timer;
+  const checked = await Promise.race([threatFor(fen).catch(() => null), new Promise((r) => { timer = setTimeout(r, 10_000, null); })]);
+  clearTimeout(timer);
+  const { facts, sans } = buildFacts(fen, { lines, threat: checked?.threat ?? null, threatChecked: checked != null, asked: asked.slice(0, 3), played });
   const status = await llmStatus();
   if (!status.available) return { answer: null, facts, reason: status.reason };
   const level = { beginner: 'beginner', club: 'club-level', advanced: 'advanced' }[levelFor(currentRating(u))] ?? 'beginner';
@@ -582,7 +699,7 @@ route('GET', /^\/api\/puzzles\/(\d+)$/, (m, _, __, u) => {
 });
 
 /** How a puzzle was tried: against a fixed clock ('timed'), in the time-trouble drill ('clock'), or normally. */
-const attemptMode = (body) => (['timed', 'clock'].includes(body.mode) ? body.mode : null);
+const attemptMode = (body) => (['timed', 'clock', 'streak'].includes(body.mode) ? body.mode : null);
 
 /** The opponent's reply `uci` in `fen`, described for feedback. */
 function describeReply(fen, uci) {
@@ -618,13 +735,21 @@ async function judgeMove(p, uci) {
 route('POST', /^\/api\/puzzles\/(\d+)\/attempt$/, async (m, body, _, u) => {
   const p = store.getPuzzle(Number(m[1]));
   if (!p || p.owner !== need(u)) throw httpError(404, 'Puzzle not found');
+  const attemptId = body.retry ? null : attemptIdOf(body);
+  const seen = store.answeredAttempt(u, attemptId); // sent twice (a lost response, then a replay): counted once
+  if (seen) return { ...seen, already: true, counts: store.puzzleCounts(u) };
   const uci = String(body.uci ?? '');
   if (!/^[a-h][1-8][a-h][1-8][qrbn]?$/.test(uci)) throw httpError(400, 'Bad move');
   const verdict = await judgeMove(p, uci);
   // Retries after a miss are judged but not recorded: the first try decides the schedule.
   if (body.retry) return verdict;
-  const next = schedule(p, verdict.correct);
-  store.recordAttempt(p.id, { correct: verdict.correct, ms: body.ms, moveUci: uci, schedule: next, mode: attemptMode(body) });
+  // a solve after a Hint isn't clean: it comes back tomorrow instead of in a few days
+  const dup = store.answeredAttempt(u, attemptId); // the same answer arrived while this one was judged
+  if (dup) return { ...dup, already: true, counts: store.puzzleCounts(u) };
+  const at = attemptTime(body.at, Date.now(), offlineHandouts(store, u)); // answered offline: sent later with when it happened
+  const next = schedule(p, verdict.correct, at, { hinted: !!body.hinted });
+  store.recordAttempt(p.id, { correct: verdict.correct, ms: body.ms, moveUci: uci, schedule: next, mode: attemptMode(body), now: at });
+  store.rememberAttempt(u, attemptId, { ...verdict, schedule: next });
   return { ...verdict, schedule: next, counts: store.puzzleCounts(u) };
 });
 

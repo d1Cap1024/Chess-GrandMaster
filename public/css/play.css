@@ -1,0 +1,35 @@
+/* play styles: owned by the play area. Loaded after style.css. */
+
+/* the start card: one summary line, a big Start, the settings folded away */
+.play-summary { margin: 0; font-weight: 600; line-height: 1.4; }
+.play-go { width: 100%; min-height: 52px; font-size: 1.1rem; }
+.play-start details > summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 6px 0; list-style-position: inside; }
+.play-start .field select { width: 100%; }
+
+/* the coach line: tight, so the board and it fit on a phone together */
+.play-coach > * { margin-block: 0; }
+.play-coach { gap: 8px; }
+.play-known { font-weight: 600; }
+
+/* a compact move list: a few lines, scrolled to the newest move */
+.play-moves { padding: 8px 12px; }
+.play-moves .line { max-height: 4.6em; overflow-y: auto; }
+
+/* the review's move list: your moves can be flagged */
+.play-review-moves button { color: var(--text-2); }
+.play-review-moves button.mine { color: var(--text); font-weight: 600; }
+.play-review-moves button.flagged { outline: 2px solid var(--blunder, #c0392b); outline-offset: -2px; }
+
+/* the game buttons sit in theme.css's .action-bar (sticky above the tab bar); only Play's extras here */
+.play-actions[hidden] { display: none; }
+.play-actions .btn { min-width: 0; padding-inline: 10px; line-height: 1.2; }
+
+@media (max-width: 640px) {
+  /* during a game the board comes first: no page title */
+  .play-view[data-phase="playing"] .play-head, .play-view[data-phase="loading"] .play-head { display: none; }
+  .play-view .stack > .clock + * { margin-top: 8px; }
+}
+
+/* the review card: even spacing between its parts */
+.play-review > * { margin-block: 0; }
+.play-review > * + * { margin-top: 10px; }

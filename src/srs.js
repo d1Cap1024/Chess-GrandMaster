@@ -4,7 +4,11 @@
 const MINUTE = 60_000;
 const DAY = 86_400_000;
 
-export function schedule(state, correct, now = Date.now()) {
+/**
+ * The next review after an answer. `hinted`: solved, but only after a clue. That isn't a clean solve: it comes
+ * back tomorrow, ease slips a little, and it is not a lapse.
+ */
+export function schedule(state, correct, now = Date.now(), { hinted = false } = {}) {
   const reps = (state.reps ?? 0) + 1;
   let ease = state.ease ?? 2.5;
   let lapses = state.lapses ?? 0;
@@ -15,6 +19,10 @@ export function schedule(state, correct, now = Date.now()) {
     ease = Math.max(1.3, ease - 0.2);
     intervalDays = 0;
     dueAt = now + 10 * MINUTE;
+  } else if (hinted) {
+    ease = Math.max(1.3, ease - 0.1);
+    intervalDays = 1;
+    dueAt = now + DAY;
   } else {
     const prev = state.interval_days ?? state.intervalDays ?? 0;
     if (prev < 1) intervalDays = state.last_result === 'fail' || lapses > 0 ? 1 : 2;

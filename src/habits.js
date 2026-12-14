@@ -1,6 +1,7 @@
 // The habit that decides most games below 1500: not leaving pieces where they can be taken.
 // Counted from your analysed games, so you can see whether training reaches your real games.
 import { hangs, PIECE } from '../public/js/why.js';
+import { meaningfulChange, plural } from '../public/js/text.js';
 
 const WEEK = 7 * 86_400; // seconds, like games.end_time
 
@@ -76,4 +77,51 @@ export function gradeSelfReview(moves, picks) {
     extra,
     score: { found: found.length + near.length, total: errors.length },
   };
+}
+
+/**
+ * The week's story in a few lines: what changed in your games this week against last week, from each
+ * game's habits (metrics.js sideMetrics: hungPieces, missedCaptures, blunders, missedMates, lost, lostOnTime).
+ * Only real changes are told: three games (or losses) a week at least, and a change of 20% or more
+ * (meaningfulChange). Biggest change first, at most `max`. Each: { id, text, better }.
+ */
+export function weeklyStory(now, before, { max = 3, by = 'week' } = {}) {
+  const items = [];
+  const n = now.length;
+  const m = before.length;
+  // by 'week': this week against last; by 'games': your last n games against the m before them
+  const weekly = by === 'week';
+  const inNow = weekly ? ` this week${n !== m ? ` (${plural(n, 'game')})` : ''}` : ` in your last ${plural(n, 'game')}`;
+  const inBefore = weekly ? (n !== m ? ` in ${plural(m, 'game')}` : '') : ` in the ${m} before`;
+  const count = (gs, f) => gs.reduce((a, g) => a + f(g), 0);
+  const add = (id, a, b, opts, text) => {
+    if (!meaningfulChange(a, b, { nNow: n, nBefore: m, ...opts })) return;
+    items.push({ id, text: text(a < b), better: a < b, size: Math.abs(a - b) / Math.max(a, b) });
+  };
+  // pieces left hanging, by piece: counted in games, compared per game (weeks have different numbers of games)
+  for (const [id, label, pieces] of [['queen', 'your queen', ['queen']], ['rook', 'a rook', ['rook']], ['minor', 'a knight or bishop', ['knight', 'bishop']]]) {
+    const c = (gs) => count(gs, (g) => (g.hungPieces ?? []).filter((p) => pieces.includes(p)).length);
+    const a = c(now);
+    const b = c(before);
+    add(`hung-${id}`, a / Math.max(n, 1), b / Math.max(m, 1), { floor: 0.15 },
+      (down) => `You left ${label} hanging ${a}×${inNow}, ${down ? 'down' : 'up'} from ${b}×${inBefore}`);
+  }
+  const per = (gs, k) => (gs.length ? count(gs, (g) => g[k] ?? 0) / gs.length : null);
+  const one = (x) => x.toFixed(1);
+  for (const [k, label, floor] of [['missedCaptures', 'Free captures missed', 0.2], ['blunders', 'Blunders', 0.3], ['missedMates', 'Mates missed', 0.1]]) {
+    const a = per(now, k);
+    const b = per(before, k);
+    add(k, a, b, { floor }, () => `${label}: ${one(b)} → ${one(a)} per game`);
+  }
+  const losses = (gs) => gs.filter((g) => g.lost);
+  const ln = losses(now);
+  const lb = losses(before);
+  const share = (ls) => (ls.length ? ls.filter((g) => g.lostOnTime).length / ls.length : null);
+  if (meaningfulChange(share(ln), share(lb), { floor: 0.15, nNow: ln.length, nBefore: lb.length })) {
+    const a = share(ln);
+    const b = share(lb);
+    items.push({ id: 'timeouts', better: a < b, size: Math.abs(a - b) / Math.max(a, b),
+      text: `Losses on time: ${ln.filter((g) => g.lostOnTime).length} of ${plural(ln.length, 'loss', 'losses')}${weekly ? ' this week' : inNow}, against ${lb.filter((g) => g.lostOnTime).length} of ${lb.length}${weekly ? ' last week' : inBefore}` });
+  }
+  return items.sort((x, y) => y.size - x.size).slice(0, max).map(({ id, text, better }) => ({ id, text, better }));
 }

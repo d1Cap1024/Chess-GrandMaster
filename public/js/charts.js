@@ -88,11 +88,15 @@ export function lineChart(points, { yMin = 0, yMax = 100, yTicks = [0, 25, 50, 7
   return wrap;
 }
 
-/** Horizontal bars with the value printed at the end. rows: [{ label, value, display, title }] */
+/**
+ * Horizontal bars with the value printed at the end. rows: [{ label, value, display, title, note, dim }]:
+ * `note` is small text under the label that stays visible on phones (like the sample size), and `dim`
+ * greys out a row whose number rests on too little to go by.
+ */
 export function barRows(rows, { max } = {}) {
   const top = max ?? Math.max(1e-9, ...rows.map((r) => r.value));
-  return h('div.bars', rows.map((r) => h('div.bar-row', { title: r.title ?? '' },
-    h('div', r.label),
+  return h('div.bars', rows.map((r) => h('div.bar-row', { title: r.title ?? '', style: r.dim ? 'opacity:.45' : null },
+    h('div', r.label, r.note ? h('div.tiny', r.note) : null),
     h('div.bar-track', h('div.bar-fill', { style: `width:${Math.max(1, (100 * r.value) / top)}%` })),
     h('div.v', r.display ?? r.value),
   )));

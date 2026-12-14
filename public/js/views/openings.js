@@ -1,6 +1,6 @@
 // Your opening tree: what you play, how it scores, and where you go wrong.
 import { api } from '../api.js';
-import { h, mount, pct } from '../dom.js';
+import { h, mount, pct, plural } from '../dom.js';
 import { createBoard, arrow, Chess } from '../board.js';
 
 export async function render(main, { params }) {
@@ -36,7 +36,9 @@ export async function render(main, { params }) {
       h('td.hide-sm', `${c.wins}-${c.draws}-${c.losses}`),
       h('td', pct(c.score * 100)),
       node.userToMove ? h('td', c.errors
-        ? [h(`span.cls.${c.worstClassification}`, `${c.errors}× ${c.worstClassification}`),
+        ? [c.blunders ? h('span.cls.blunder', plural(c.blunders, 'blunder')) : null,
+           c.blunders && c.mistakes ? ', ' : null,
+           c.mistakes ? h('span.cls.mistake', plural(c.mistakes, 'mistake')) : null,
            c.betterMoves.length ? h('span.small.muted', ` — engine prefers ${c.betterMoves.join(', ')}`) : null]
         : h('span.muted', '—')) : null))))) : h('p.muted', line.length ? 'Your games leave this line here (or you have none in it yet).' : 'No games as this colour yet.');
 
